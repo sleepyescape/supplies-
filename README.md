@@ -113,3 +113,10 @@ tests/           pytest, без сети и без реального GPT
 - [ ] Push-уведомления в PWA (iOS 16.4+) в дополнение к Telegram.
 - [ ] Сравнение предложений в таблице и выгрузка в Excel.
 - [ ] Вложения (прайсы в PDF/Excel) — чтение ИИ.
+
+## Демо на GitHub Pages
+
+`docs/` — демо-версия приложения без сервера (примерные данные, ответы ИИ имитируются, `demo/mock.js`).
+Пересобрать после правок интерфейса: `python3 tools/build_demo.py`.
+Включить: Settings → Pages → Build and deployment → Deploy from a branch → ветка, папка `/docs`.
+Адрес: https://sleepyescape.github.io/supplies-/
