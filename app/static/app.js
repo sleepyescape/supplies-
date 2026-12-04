@@ -140,6 +140,7 @@ async function viewHome() {
   const found = contacted + (c.found || 0);
   const warns = [];
   if (!META.llm_configured) warns.push(`<div class="alert bad">ИИ не подключён: администратору нужно указать ключ OPENAI_API_KEY.</div>`);
+  if (!ME.max_auto && ME.preferred_channel === "max") warns.push(`<div class="alert">MAX не подключён — ИИ готовит сообщения, но отправлять их в MAX придётся вам. <a href="#/settings">Подключить, чтобы ИИ писал сам</a></div>`);
   if (!ME.mail_connected && ME.preferred_channel === "email") warns.push(`<div class="alert">Почта не подключена — ИИ готовит сообщения, но отправлять их придётся вручную. <a href="#/settings">Подключить</a></div>`);
   if (!ME.persona.is_set) warns.push(`<div class="alert info">Выберите, как ИИ будет представляться собеседникам. <a href="#/persona">Настроить</a></div>`);
   if ((META.max_configured || META.telegram_configured) && !ME.max_connected && !ME.telegram_connected) warns.push(`<div class="alert info">Подключите уведомления в MAX${META.telegram_configured ? " или Telegram" : ""}. <a href="#/settings">Подключить</a></div>`);
@@ -366,7 +367,7 @@ async function viewSupplier(id) {
   const msgs = s.messages.map((m) => {
     if (m.direction === "out" && (m.status === "draft" || m.status === "failed")) {
       const links = m.links || {};
-      const manual = m.channel !== "email";
+      const manual = m.channel === "manual";
       const canEmail = s.email && ME.mail_connected;
       return `<div class="bubble draft">
         <div class="small" style="color:var(--warn);margin-bottom:6px">${m.status === "failed" ? "Не отправилось: " + esc(m.error) : manual ? "Черновик — проверьте и отправьте сами: текст скопируется при нажатии" : "Черновик — проверьте и отправьте"}</div>
@@ -375,14 +376,15 @@ async function viewSupplier(id) {
         <textarea data-body="${m.id}" style="min-height:160px">${esc(m.body)}</textarea>
         <div class="row wrap-row" style="margin-top:8px">
           ${manual ? `
-            ${links.max ? `<a class="btn" target="_blank" href="${esc(links.max)}" data-copy="${m.id}" data-ch="max">Скопировать и открыть MAX</a>` : ""}
+            ${links.max && ME.max_auto ? `<button data-approve="${m.id}" data-send="max">Отправить в MAX</button>` : ""}
+            ${links.max ? `<a class="btn ${ME.max_auto ? "secondary" : ""}" target="_blank" href="${esc(links.max)}" data-copy="${m.id}" data-ch="manual">${ME.max_auto ? "Открыть MAX самому" : "Скопировать и открыть MAX"}</a>` : ""}
             ${canEmail ? `<button class="secondary" data-approve="${m.id}" data-send="email">Отправить письмом</button>` : ""}
             ${links.whatsapp ? `<a class="btn secondary" target="_blank" href="${esc(links.whatsapp)}" data-copy="${m.id}" data-ch="manual">WhatsApp</a>` : ""}
             ${links.telegram ? `<a class="btn secondary" target="_blank" href="${esc(links.telegram)}" data-copy="${m.id}" data-ch="manual">Telegram</a>` : ""}
             ${links.email && !canEmail ? `<a class="btn secondary" href="${esc(links.email)}" data-ch="manual">Почта</a>` : ""}
             ${links.call ? `<a class="btn ghost" href="${esc(links.call)}">Позвонить</a>` : ""}
             <button class="ok" data-approve="${m.id}">✓ Я отправил</button>`
-          : `<button data-approve="${m.id}">Отправить</button>`}
+          : `<button data-approve="${m.id}">${m.channel === "max" ? "Отправить в MAX" : "Отправить письмом"}</button>`}
           <button class="ghost" data-cancel="${m.id}">Не отправлять</button>
         </div>
       </div>`;
@@ -494,9 +496,26 @@ function viewSettings() {
       <h3>Куда писать в первую очередь</h3>
       <div class="choice two" id="pc">
         <input type="hidden" name="preferred_channel" value="${u.preferred_channel}">
-        <div class="option ${u.preferred_channel === "max" ? "on" : ""}" data-value="max"><b>MAX</b><span>Если у компании есть мобильный. ИИ готовит текст — вы отправляете кнопкой.</span></div>
+        <div class="option ${u.preferred_channel === "max" ? "on" : ""}" data-value="max"><b>MAX</b><span>${u.max_auto ? "Если у компании есть мобильный. ИИ пишет сам с вашего номера." : "Если у компании есть мобильный. Подключите MAX ниже, чтобы ИИ писал сам."}</span></div>
         <div class="option ${u.preferred_channel === "email" ? "on" : ""}" data-value="email"><b>Почта</b><span>ИИ отправляет и отвечает сам (нужна подключённая почта).</span></div>
       </div>
+    </form>
+
+    <form id="maxf" class="card">
+      <div class="row spread"><h3>MAX — ИИ пишет сам</h3>${u.max_auto ? `<span class="badge ok">подключён</span>` : `<span class="badge">не подключён</span>`}</div>
+      <p class="small muted">Бот MAX не может написать первым, поэтому ИИ пишет с вашего номера через сервис GREEN-API.</p>
+      <ol class="small muted" style="padding-left:18px;margin:6px 0">
+        <li>Зарегистрируйтесь на green-api.com и создайте инстанс для MAX.</li>
+        <li>В личном кабинете войдите в свой MAX по номеру и SMS-коду. Лучше отдельный рабочий номер.</li>
+        <li>Скопируйте сюда ID инстанса и токен.</li>
+      </ol>
+      <label>ID инстанса (idInstance)</label><input name="max_gw_instance" inputmode="numeric" value="${esc(u.max_gw_instance)}">
+      <label>Токен (apiTokenInstance)</label><input name="max_gw_token" type="password" placeholder="${u.max_auto ? "сохранён — введите, чтобы заменить" : ""}">
+      <details class="small muted" style="margin-top:8px"><summary>Адрес API (обычно не нужен)</summary>
+        <input name="max_gw_host" value="${esc(u.max_gw_host)}" placeholder="https://api.green-api.com/v3"></details>
+      <div class="alert small" style="margin-top:12px">Правила MAX против массовых рассылок. Чтобы номер не заблокировали, ИИ начинает не больше ${META.max_daily_limit} новых диалогов в день, с паузой между ними и только в рабочее время. Тем, кто ответил «нет», больше не пишет.</div>
+      <div class="row"><button class="grow" type="submit">Сохранить</button><button type="button" class="secondary" id="checkmax">Проверить</button></div>
+      ${u.max_auto ? `<button type="button" class="ghost" id="offmax">Отключить</button>` : ""}
     </form>
 
     <form id="prof" class="card">
@@ -566,6 +585,20 @@ function viewSettings() {
     try { await api("/api/me/check-mail", { method: "POST" }); toast("Почта работает ✓"); }
     catch (err) { toast(err.message); }
     e.target.disabled = false;
+  });
+  bindForm(document.getElementById("maxf"), async (d) => {
+    if (!d.max_gw_token) delete d.max_gw_token;
+    ME = await api("/api/me", { method: "PUT", body: d }); toast("Сохранено"); viewSettings();
+  });
+  document.getElementById("checkmax").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try { await api("/api/me/check-max", { method: "POST" }); toast("MAX подключён ✓"); }
+    catch (err) { toast(err.message); }
+    e.target.disabled = false;
+  });
+  const offmax = document.getElementById("offmax");
+  if (offmax) offmax.addEventListener("click", async () => {
+    ME = await api("/api/me", { method: "PUT", body: { max_gw_instance: "" } }); toast("Отключено"); viewSettings();
   });
   bindGo();
   choice(document.getElementById("pc"), "preferred_channel", async (v) => {

@@ -41,6 +41,10 @@ class User(Base):
     persona_intro: Mapped[str] = mapped_column(Text, default="")
     persona_signature: Mapped[str] = mapped_column(Text, default="")
     persona_set: Mapped[bool] = mapped_column(Boolean, default=False)
+    # MAX со своего номера через шлюз GREEN-API (автоотправка); токен зашифрован
+    max_gw_instance: Mapped[str] = mapped_column(String(64), default="")
+    max_gw_token_enc: Mapped[str] = mapped_column(Text, default="")
+    max_gw_host: Mapped[str] = mapped_column(String(255), default="")
     # Уведомления через бота MAX
     max_user_id: Mapped[str] = mapped_column(String(64), default="")
     tg_chat_id: Mapped[str] = mapped_column(String(64), default="")
@@ -105,6 +109,8 @@ class Supplier(Base):
     website: Mapped[str] = mapped_column(String(500), default="")
     telegram: Mapped[str] = mapped_column(String(255), default="")
     whatsapp: Mapped[str] = mapped_column(String(64), default="")
+    max_chat_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    no_max: Mapped[bool] = mapped_column(Boolean, default=False)  # проверили: MAX на номере нет
     categories: Mapped[str] = mapped_column(String(500), default="")
     about: Mapped[str] = mapped_column(Text, default="")
     source: Mapped[str] = mapped_column(String(64), default="")
@@ -132,7 +138,7 @@ class Message(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), index=True)
     direction: Mapped[str] = mapped_column(String(8))  # out | in
-    # email — отправляет сервис; max | manual — отправляет пользователь сам (кнопка «Открыть»)
+    # email, max — отправляет сервис (почта / MAX через шлюз); manual — отправляет пользователь сам
     channel: Mapped[str] = mapped_column(String(32), default="email")
     kind: Mapped[str] = mapped_column(String(16), default="reply")  # first | followup | reply | incoming
     subject: Mapped[str] = mapped_column(String(500), default="")

@@ -18,6 +18,7 @@ from . import agent, persona, prompts
 from .channels import ChannelError, check_mail, mail_configured, manual_links
 from .config import settings
 from .db import SessionLocal, init_db
+from .maxgate import gateway_configured, gateway_for
 from .llm import LLMError, get_llm, llm_configured, month_spent_rub
 from .models import (
     AGREED, DECLINED, FOUND, NEGOTIATING, REPLIED, SUPPLIER_STATUSES,
@@ -131,6 +132,7 @@ def me_out(u: User) -> dict:
         "smtp_host": u.smtp_host, "smtp_port": u.smtp_port, "imap_host": u.imap_host, "imap_port": u.imap_port,
         "mail_login": u.mail_login, "mail_connected": mail_configured(u), "telegram_connected": bool(u.tg_chat_id),
         "max_connected": bool(u.max_user_id), "preferred_channel": u.preferred_channel,
+        "max_auto": gateway_configured(u), "max_gw_instance": u.max_gw_instance, "max_gw_host": u.max_gw_host,
         "persona": persona_out(u),
     }
 
@@ -160,6 +162,9 @@ class ProfileIn(BaseModel):
     imap_port: int | None = None
     mail_login: str | None = None
     mail_password: str | None = None
+    max_gw_instance: str | None = None
+    max_gw_token: str | None = None
+    max_gw_host: str | None = None
     preferred_channel: str | None = None
 
 
@@ -208,12 +213,32 @@ def update_me(data: ProfileIn, user: User = Depends(current_user), s=Depends(db)
             setattr(user, field, value.strip() if isinstance(value, str) else value)
     if data.role in ("buyer", "supplier", "both"):
         user.role = data.role
+    if data.max_gw_instance is not None:
+        user.max_gw_instance = data.max_gw_instance.strip()
+        if not user.max_gw_instance:
+            user.max_gw_token_enc = ""  # отключить MAX
+    if data.max_gw_token:
+        user.max_gw_token_enc = encrypt(data.max_gw_token.strip())
+    if data.max_gw_host is not None:
+        user.max_gw_host = data.max_gw_host.strip()
     if data.preferred_channel in ("max", "email"):
         user.preferred_channel = data.preferred_channel
     if data.mail_password:
         user.mail_password_enc = encrypt(data.mail_password)
     s.commit()
     return me_out(user)
+
+
+@app.post("/api/me/check-max")
+def me_check_max(user: User = Depends(current_user)):
+    try:
+        state = gateway_for(user).state()
+    except ChannelError as exc:
+        raise HTTPException(400, str(exc))
+    if state != "authorized":
+        raise HTTPException(400, f"Аккаунт MAX не авторизован в GREEN-API (состояние: {state or 'неизвестно'}). "
+                                 "Войдите по SMS-коду в личном кабинете GREEN-API.")
+    return {"ok": True, "state": state}
 
 
 @app.post("/api/me/check-mail")
@@ -267,6 +292,7 @@ def meta():
         "max_configured": bool(settings.max_bot_token and settings.max_bot_username),
         "persona_styles": persona.STYLES,
         "sell_daily_limit": settings.sell_daily_limit,
+        "max_daily_limit": settings.max_daily_limit,
     }
 
 
@@ -477,7 +503,7 @@ def paste_incoming(sid: int, data: TextIn, user: User = Depends(current_user), s
         raise HTTPException(400, "ИИ не настроен")
     try:
         last_out = next((m for m in reversed(sup.messages) if m.direction == "out"), None)
-        channel = last_out.channel if last_out and last_out.channel in agent.MANUAL_CHANNELS else "max"
+        channel = last_out.channel if last_out and last_out.channel in agent.MANUAL_CHANNELS else "manual"
         agent.handle_incoming(s, sup, data.text.strip(), get_llm(), channel=channel)
     except LLMError as exc:
         raise HTTPException(503, str(exc))
@@ -521,11 +547,15 @@ def approve_message(mid: int, data: ApproveIn, user: User = Depends(current_user
     if data.channel in ("email", "max", "manual"):
         if data.channel == "email" and not (m.supplier.email and mail_configured(user)):
             raise HTTPException(400, "Почта не подключена или у компании нет почты")
+        if data.channel == "max" and not (gateway_configured(user) and agent.has_mobile(m.supplier)):
+            raise HTTPException(400, "MAX не подключён или у компании нет мобильного номера")
         m.channel = data.channel
     ok = agent.deliver(s, m)
     m.supplier.needs_human = False if ok else m.supplier.needs_human
     s.commit()
     if not ok:
+        if m.status == "draft" and m.supplier.no_max:
+            raise HTTPException(400, "У этого номера нет MAX — отправьте сами через WhatsApp или почту")
         raise HTTPException(400, m.error or "Не удалось отправить")
     return get_supplier(m.supplier_id, user, s)
 

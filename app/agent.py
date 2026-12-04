@@ -21,6 +21,7 @@ from .models import (
     AGREED, CONTACTED, DECLINED, FOUND, NEGOTIATING, NO_CONTACT, REJECTED, REPLIED,
     Blocklist, Campaign, Event, Message, Supplier, User, now,
 )
+from .maxgate import gateway_configured, gateway_for
 from .search import Candidate, SearchProvider
 
 log = logging.getLogger(__name__)
@@ -81,7 +82,8 @@ def daily_left(s, user: User, mode: str) -> int:
     return max(0, left)
 
 
-MANUAL_CHANNELS = ("max", "manual")
+MANUAL_CHANNELS = ("manual",)
+AUTO_CHANNELS = ("email", "max")
 
 
 def mobile_number(sup: Supplier) -> str:
@@ -98,17 +100,48 @@ def has_mobile(sup: Supplier) -> bool:
 
 
 def preferred_channel(user: User, sup: Supplier) -> str | None:
-    """email — отправит сервис сам; max/manual — подготовит текст, отправит пользователь."""
+    """email / max — отправит сервис сам; manual — подготовит текст, отправит пользователь
+    (кнопки «Открыть MAX», WhatsApp, Telegram)."""
     can_email = bool(sup.email and mail_configured(user))
-    if user.preferred_channel == "max" and has_mobile(sup):
-        return "max"
+    mobile = has_mobile(sup) and not sup.no_max
+    max_channel = "max" if gateway_configured(user) else "manual"
+    if user.preferred_channel == "max" and mobile:
+        return max_channel
     if can_email:
         return "email"
-    if has_mobile(sup):
-        return "max"
+    if mobile:
+        return max_channel
     if sup.phone or sup.whatsapp or sup.telegram or sup.email:
         return "manual"
     return None
+
+
+def _msk_hour() -> int:
+    return (now() + timedelta(hours=3)).hour
+
+
+def in_work_hours() -> bool:
+    try:
+        start, end = (int(x) for x in settings.work_hours.split("-"))
+    except ValueError:
+        return True
+    return start <= _msk_hour() < end
+
+
+def max_first_ok(s, user: User) -> bool:
+    """Можно ли сейчас начать новый диалог в MAX: рабочие часы, дневной потолок, пауза между сообщениями.
+    Это защита от спама: так переписка выглядит и является обычной деловой, а не рассылкой."""
+    if not in_work_hours():
+        return False
+    start = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    base = (select(Message).join(Supplier).join(Campaign)
+            .where(Campaign.user_id == user.id, Message.kind == "first", Message.channel == "max",
+                   Message.status == "sent"))
+    today = s.scalar(select(func.count()).select_from(base.where(Message.sent_at >= start).subquery())) or 0
+    if today >= settings.max_daily_limit:
+        return False
+    last = s.scalar(base.with_only_columns(func.max(Message.sent_at)))
+    return not last or (now() - last).total_seconds() >= settings.max_min_gap_sec
 
 
 # ---------------------------------------------------------------- поиск
@@ -217,7 +250,11 @@ def deliver(s, msg: Message, mailer: Mailer = send_email) -> bool:
         msg.error = "Поставщик просил не писать"
         s.commit()
         return False
-    if msg.channel != "email":
+    if msg.channel == "max":
+        result = _deliver_max(s, msg, sup, user)
+        if result is not None:
+            return result
+    if msg.channel == "manual":
         msg.status = "sent"
         msg.sent_at = now()
         _after_send(sup, msg)
@@ -239,6 +276,39 @@ def deliver(s, msg: Message, mailer: Mailer = send_email) -> bool:
         add_event(s, user.id, "error", f"{sup.name}: {exc}", sup.campaign_id, sup.id)
         s.commit()
         return False
+
+
+def _deliver_max(s, msg: Message, sup: Supplier, user: User) -> bool | None:
+    """Отправка в MAX через шлюз. None — у номера нет MAX, сообщение переведено на почту (отправить дальше)."""
+    try:
+        gw = gateway_for(user)
+        if not sup.max_chat_id:
+            chat_id = gw.check_account(mobile_number(sup).lstrip("+"))
+            if not chat_id:
+                sup.no_max = True
+                if sup.email and mail_configured(user):
+                    msg.channel = "email"
+                    return None
+                msg.channel = "manual"
+                msg.status = "draft"
+                add_event(s, user.id, "approval", f"{sup.name}: нет MAX на номере — отправьте сами",
+                          sup.campaign_id, sup.id)
+                s.commit()
+                return False
+            sup.max_chat_id = chat_id
+        msg.external_id = gw.send(sup.max_chat_id, msg.body)
+    except ChannelError as exc:
+        msg.status = "failed"
+        msg.error = str(exc)
+        add_event(s, user.id, "error", f"{sup.name}: {exc}", sup.campaign_id, sup.id)
+        s.commit()
+        return False
+    msg.status = "sent"
+    msg.sent_at = now()
+    msg.error = ""
+    _after_send(sup, msg)
+    s.commit()
+    return True
 
 
 def _after_send(sup: Supplier, msg: Message) -> None:
@@ -267,6 +337,8 @@ def outreach(s, campaign: Campaign, llm: LLM, mailer: Mailer = send_email) -> in
         if channel is None:
             sup.status = NO_CONTACT
             continue
+        if channel == "max" and campaign.autonomy >= 1 and not max_first_ok(s, user):
+            continue  # в MAX — позже: пауза между диалогами, нерабочее время или дневной потолок
         info = (f"{brief}\n\nКому пишем: {sup.name}\nРубрики: {sup.categories}\n"
                 f"О компании: {redact(sup.about)[:600]}")
         res = llm.json("first_message", system_prompt(prompts.first_message(campaign.mode), user, campaign.mode), info)
@@ -280,7 +352,7 @@ def outreach(s, campaign: Campaign, llm: LLM, mailer: Mailer = send_email) -> in
         s.flush()
         left -= 1
         done += 1
-        if campaign.autonomy >= 1 and channel == "email":
+        if campaign.autonomy >= 1 and channel in AUTO_CHANNELS:
             deliver(s, msg, mailer)
         else:
             add_event(s, user.id, "approval", f"{sup.name}: запрос готов, отправьте его", campaign.id, sup.id)
@@ -436,7 +508,7 @@ def handle_incoming(s, sup: Supplier, text: str, llm: LLM, *, channel: str = "em
     if reasons:
         add_event(s, user.id, "needs_human", f"{sup.name}: нужен ваш ответ — {sup.human_reason}", campaign.id, sup.id)
 
-    if out is not None and auto and channel == "email":
+    if out is not None and auto and channel in AUTO_CHANNELS:
         deliver(s, out, mailer)
     elif out is not None and not reasons:
         add_event(s, user.id, "approval", f"{sup.name}: ответ готов, отправьте его", campaign.id, sup.id)
@@ -489,4 +561,28 @@ def process_mail(s, user: User, llm: LLM, fetch: Callable[[User, set[str], set[s
         handle_incoming(s, sup, inc.body, llm, channel="email", external_id=inc.message_id,
                         subject=inc.subject, mailer=mailer)
         count += 1
+    return count
+
+
+def process_max(s, user: User, llm: LLM, gateway=None, mailer: Mailer = send_email, limit: int = 50) -> int:
+    """Забирает ответы из MAX (очередь шлюза) и обрабатывает их так же, как письма."""
+    gw = gateway or gateway_for(user)
+    count = 0
+    for _ in range(limit):
+        item = gw.receive()
+        if item is None:
+            break
+        if isinstance(item, int):
+            gw.delete(item)
+            continue
+        sup = s.scalar(
+            select(Supplier).join(Campaign)
+            .where(Campaign.user_id == user.id, Supplier.max_chat_id == item.chat_id)
+            .order_by(Supplier.last_activity.desc())
+        )
+        duplicate = item.message_id and s.scalar(select(Message).where(Message.external_id == item.message_id))
+        if sup and not duplicate and sup.status != DECLINED:
+            handle_incoming(s, sup, item.text, llm, channel="max", external_id=item.message_id, mailer=mailer)
+            count += 1
+        gw.delete(item.receipt_id)  # чужие чаты пользователя не трогаем, только убираем из очереди шлюза
     return count

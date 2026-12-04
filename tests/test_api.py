@@ -46,7 +46,7 @@ def test_full_flow(fake_llm):
 
         sup = cl.get(f"/api/suppliers/{sid}").json()
         draft = sup["messages"][0]
-        assert draft["status"] == "draft" and draft["channel"] == "max"
+        assert draft["status"] == "draft" and draft["channel"] == "manual"
         assert draft["max_phone"] == "+79001112233" and draft["links"]["max"]
         assert draft["links"]["whatsapp"].startswith("https://wa.me/79001112233?text=")
         assert "Олег, директор" in draft["body"]
@@ -55,7 +55,8 @@ def test_full_flow(fake_llm):
         assert dash["drafts"][0]["supplier_id"] == sid
 
         assert cl.post(f"/api/messages/{draft['id']}/approve", json={"channel": "email"}).status_code == 400
-        r = cl.post(f"/api/messages/{draft['id']}/approve", json={"body": "Исправленный текст", "channel": "max"})
+        assert cl.post(f"/api/messages/{draft['id']}/approve", json={"channel": "max"}).status_code == 400
+        r = cl.post(f"/api/messages/{draft['id']}/approve", json={"body": "Исправленный текст", "channel": "manual"})
         assert r.status_code == 200
         sup = r.json()
         assert sup["status"] == "contacted" and sup["messages"][0]["body"] == "Исправленный текст"

@@ -85,12 +85,12 @@ def test_level1_sends_email_and_respects_daily_limit(session, fake_llm, mailer):
     assert len(mailer.sent) == 2  # лимит на сегодня исчерпан
 
 
-def test_mobile_goes_to_max_draft_even_on_level3(session, fake_llm, mailer):
-    u = make_user(session, mail=True)  # почта есть, но главный канал — MAX
+def test_mobile_without_gateway_is_manual_draft(session, fake_llm, mailer):
+    u = make_user(session, mail=True)  # почта есть, но главный канал — MAX, а шлюз не подключён
     c = make_campaign(session, u, autonomy=3)
     sup = add_sup(session, c, phone="+7 900 111 22 33")
     agent.outreach(session, c, fake_llm, mailer)
-    assert mailer.sent == [] and sup.messages[0].channel == "max" and sup.messages[0].status == "draft"
+    assert mailer.sent == [] and sup.messages[0].channel == "manual" and sup.messages[0].status == "draft"
 
 
 def test_landline_falls_back_to_email_then_manual(session, fake_llm, mailer):

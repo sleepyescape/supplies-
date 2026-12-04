@@ -45,6 +45,11 @@ def _tick() -> None:
             for c in s.scalars(select(Campaign).where(Campaign.status == "active")).all():
                 agent.outreach(s, c, llm)
                 agent.followups(s, c, llm)
+            for user in s.scalars(select(User).where(User.max_gw_instance != "")).all():
+                try:
+                    agent.process_max(s, user, llm)
+                except ChannelError as exc:
+                    log.warning("max %s: %s", user.id, exc)
             for user in s.scalars(select(User).where(User.imap_host != "")).all():
                 try:
                     agent.process_mail(s, user, llm, fetch_new_emails)
