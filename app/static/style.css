@@ -117,3 +117,28 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); ou
 .hidden { display: none !important; }
 .auth { max-width: 420px; margin: 0 auto; padding-top: calc(40px + env(safe-area-inset-top, 0px)); }
 .logo { font-size: 40px; }
+
+/* Анимация включения (~1,7 с): лупа находит поставщика и ставит галочку */
+#splash { position: fixed; inset: 0; z-index: 100; background: #2563eb; color: #fff; display: flex;
+  flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  animation: sp-out .35s ease-in 1.35s forwards; }
+#splash svg { overflow: visible; }
+#splash .sp-lens { fill: none; stroke: #fff; stroke-width: 8; stroke-dasharray: 214; stroke-dashoffset: 214;
+  transform: rotate(-90deg); transform-origin: 52px 52px; animation: sp-draw .55s cubic-bezier(.6,0,.2,1) forwards; }
+#splash .sp-handle { stroke: #fff; stroke-width: 10; stroke-linecap: round; stroke-dasharray: 32; stroke-dashoffset: 32;
+  animation: sp-draw .25s ease-out .45s forwards; }
+#splash .sp-dot { fill: #fff; opacity: 0; transform-box: fill-box; transform-origin: center;
+  animation: sp-pop .25s ease-out forwards, sp-fade .2s ease-in .85s forwards; }
+#splash .d1 { animation-delay: .35s, .85s; }
+#splash .d2 { animation-delay: .45s, .85s; }
+#splash .d3 { animation-delay: .55s, .85s; }
+#splash .sp-check { fill: none; stroke: #fff; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round;
+  stroke-dasharray: 44; stroke-dashoffset: 44; animation: sp-draw .3s ease-out .9s forwards; }
+#splash .sp-name { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; opacity: 0; transform: translateY(8px);
+  animation: sp-up .35s ease-out .7s forwards; }
+@keyframes sp-draw { to { stroke-dashoffset: 0; } }
+@keyframes sp-pop { from { opacity: 0; transform: scale(.2); } to { opacity: 1; transform: scale(1); } }
+@keyframes sp-fade { to { opacity: 0; transform: scale(.4); } }
+@keyframes sp-up { to { opacity: 1; transform: none; } }
+@keyframes sp-out { to { opacity: 0; transform: scale(1.08); visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) { #splash { display: none; } }

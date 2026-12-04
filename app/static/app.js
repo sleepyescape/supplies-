@@ -701,5 +701,6 @@ async function route() {
 }
 
 window.addEventListener("hashchange", () => { window.scrollTo(0, 0); route(); });
+setTimeout(() => document.getElementById("splash")?.remove(), 1800);
 route();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
