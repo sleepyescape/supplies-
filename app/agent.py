@@ -1,0 +1,471 @@
+"""Логика агента: поиск → первый запрос → разбор ответов → переговоры → передача человеку.
+
+Всё, что касается законности и уровня самостоятельности, проверяется здесь, в коде,
+а не только в инструкции для ИИ: даже если GPT ошибётся, лишнего не отправится.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import timedelta
+from typing import Callable, Protocol
+
+from sqlalchemy import func, select
+
+from . import prompts
+from .channels import ChannelError, Incoming, mail_configured, send_email
+from .compliance import OPT_OUT_FOOTER, human_reasons, is_opt_out, normalize_contact, redact
+from .config import settings
+from .llm import LLM, LLMError
+from .models import (
+    AGREED, CONTACTED, DECLINED, FOUND, NEGOTIATING, NO_CONTACT, REJECTED, REPLIED,
+    Blocklist, Campaign, Event, Message, Supplier, User, now,
+)
+from .search import Candidate, SearchProvider
+
+log = logging.getLogger(__name__)
+
+
+class Mailer(Protocol):
+    def __call__(self, user: User, to: str, subject: str, body: str, in_reply_to: str = "") -> str: ...
+
+
+# ---------------------------------------------------------------- общее
+
+def add_event(s, user_id: int, kind: str, text: str, campaign_id: int | None = None,
+              supplier_id: int | None = None) -> None:
+    s.add(Event(user_id=user_id, kind=kind, text=text, campaign_id=campaign_id, supplier_id=supplier_id))
+
+
+def signature(user: User, mode: str = "buy") -> str:
+    company = user.company_name or "компании"
+    role = "по закупкам" if mode == "buy" else "отдела продаж"
+    lines = ["", "—", f"ИИ-помощник {role} {company}"]
+    human = ", ".join(x for x in (user.contact_name, user.contact_phone) if x)
+    if human:
+        lines.append(f"Ответственный сотрудник: {human}")
+    lines.append(OPT_OUT_FOOTER)
+    return "\n".join(lines)
+
+
+def contacts_of(sup: Supplier) -> list[str]:
+    return [normalize_contact(x) for x in (sup.email, sup.phone, sup.whatsapp) if x]
+
+
+def is_blocked(s, user_id: int, sup: Supplier) -> bool:
+    contacts = [c for c in contacts_of(sup) if c]
+    if not contacts:
+        return False
+    return bool(s.scalar(select(func.count()).select_from(Blocklist)
+                         .where(Blocklist.user_id == user_id, Blocklist.contact.in_(contacts))))
+
+
+def block(s, user_id: int, sup: Supplier) -> None:
+    for c in contacts_of(sup):
+        if c and not s.scalar(select(Blocklist).where(Blocklist.user_id == user_id, Blocklist.contact == c)):
+            s.add(Blocklist(user_id=user_id, contact=c))
+
+
+def first_messages_today(s, user_id: int, mode: str | None = None) -> int:
+    start = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    q = (select(func.count()).select_from(Message).join(Supplier).join(Campaign)
+         .where(Campaign.user_id == user_id, Message.kind == "first", Message.created_at >= start,
+                Message.status != "cancelled"))
+    if mode:
+        q = q.where(Campaign.mode == mode)
+    return s.scalar(q) or 0
+
+
+def daily_left(s, user: User, mode: str) -> int:
+    left = user.daily_limit - first_messages_today(s, user.id)
+    if mode == "sell":
+        left = min(left, settings.sell_daily_limit - first_messages_today(s, user.id, "sell"))
+    return max(0, left)
+
+
+def preferred_channel(user: User, sup: Supplier) -> str | None:
+    if sup.email and mail_configured(user):
+        return "email"
+    if sup.phone or sup.whatsapp or sup.telegram or sup.email:
+        return "manual"
+    return None
+
+
+# ---------------------------------------------------------------- поиск
+
+def _dedup_key(c: Candidate) -> str:
+    if c.website:
+        host = c.website.lower().split("//")[-1].split("/")[0].removeprefix("www.")
+        if host:
+            return "w:" + host
+    if c.phone:
+        return "p:" + normalize_contact(c.phone)
+    return "n:" + c.name.lower().strip()
+
+
+def run_search(s, campaign: Campaign, llm: LLM, providers: list[SearchProvider],
+               enrich: Callable[[Candidate], Candidate] | None = None) -> int:
+    """Ищет поставщиков, оценивает их и сохраняет. Возвращает число подходящих."""
+    user = campaign.user
+    if not providers:
+        campaign.search_note = ("Поиск по картам не подключён: администратор должен указать ключ "
+                                "YANDEX_MAPS_API_KEY или TWOGIS_API_KEY. Поставщиков можно добавить вручную.")
+        campaign.status = "active"
+        add_event(s, user.id, "error", f"«{campaign.product}»: поиск по картам не подключён", campaign.id)
+        s.commit()
+        return 0
+
+    brief = prompts.campaign_brief(campaign, user)
+    queries = llm.json("search_queries", prompts.search_queries(campaign.mode), brief, fast=True).get("queries") or []
+    queries = [q for q in queries if isinstance(q, str) and q.strip()][:6] or [campaign.product]
+    campaign.search_queries = queries
+
+    existing = {_dedup_key(Candidate(name=x.name, website=x.website, phone=x.phone)) for x in campaign.suppliers}
+    found: dict[str, Candidate] = {}
+    errors: list[str] = []
+    for provider in providers:
+        for q in queries:
+            try:
+                for c in provider.search(q, campaign.region, limit=20):
+                    key = _dedup_key(c)
+                    if key not in existing and key not in found:
+                        found[key] = c
+            except Exception as exc:  # один упавший источник не должен ломать поиск
+                errors.append(f"{provider.name}: {exc}")
+        if len(found) >= settings.max_suppliers_per_campaign:
+            break
+    candidates = list(found.values())[: settings.max_suppliers_per_campaign]
+
+    if enrich:
+        candidates = [enrich(c) for c in candidates]
+
+    scores: dict[int, dict] = {}
+    for i in range(0, len(candidates), 15):
+        batch = [
+            {"id": i + j, "name": c.name, "categories": c.categories, "about": redact(c.about)[:400]}
+            for j, c in enumerate(candidates[i:i + 15])
+        ]
+        try:
+            res = llm.json("score", prompts.score(campaign.mode), brief + "\n\nОрганизации:\n" + json.dumps(batch, ensure_ascii=False),
+                           fast=True)
+            for item in res.get("items", []):
+                if isinstance(item, dict) and isinstance(item.get("id"), int):
+                    scores[item["id"]] = item
+        except LLMError as exc:
+            errors.append(str(exc))
+
+    good = 0
+    for idx, c in enumerate(candidates):
+        sc = scores.get(idx, {})
+        score = int(sc.get("score", 50) or 0)
+        sup = Supplier(
+            campaign_id=campaign.id, name=c.name[:500], address=c.address[:500], phone=c.phone[:64],
+            email=c.email[:255], website=c.website[:500], telegram=c.telegram[:255], whatsapp=c.whatsapp[:64],
+            categories=c.categories[:500], about=c.about[:3000], source=c.source, source_url=c.source_url[:500],
+            relevance=score, relevance_reason=str(sc.get("reason", ""))[:1000],
+        )
+        if score < settings.relevance_threshold:
+            sup.status = REJECTED
+        elif not (c.email or c.phone or c.whatsapp or c.telegram):
+            sup.status = NO_CONTACT
+        else:
+            good += 1
+        campaign.suppliers.append(sup)
+        s.flush()
+        if sup.status == FOUND and is_blocked(s, user.id, sup):
+            sup.status = DECLINED
+            sup.summary = "Ранее просил не писать"
+            good -= 1
+
+    campaign.status = "active"
+    campaign.search_note = "; ".join(errors)[:2000]
+    who = prompts.MODES[campaign.mode]["counterparties"]
+    add_event(s, user.id, "found",
+              f"«{campaign.product}»: найдено {len(candidates)}, подходят {good} ({who})", campaign.id)
+    s.commit()
+    return good
+
+
+# ---------------------------------------------------------------- отправка
+
+def deliver(s, msg: Message, mailer: Mailer = send_email) -> bool:
+    """Отправляет сообщение (email). Ручные сообщения помечаются отправленными, когда пользователь нажал кнопку."""
+    sup = msg.supplier
+    user = sup.campaign.user
+    if is_blocked(s, user.id, sup) or sup.status == DECLINED:
+        msg.status = "cancelled"
+        msg.error = "Поставщик просил не писать"
+        s.commit()
+        return False
+    if msg.channel != "email":
+        msg.status = "sent"
+        msg.sent_at = now()
+        _after_send(sup, msg)
+        s.commit()
+        return True
+    prev = next((m for m in reversed(sup.messages) if m.external_id and m.id != msg.id), None)
+    try:
+        msg.external_id = mailer(user, sup.email, msg.subject or f"Re: {sup.campaign.product}", msg.body,
+                                 prev.external_id if prev else "")
+        msg.status = "sent"
+        msg.sent_at = now()
+        msg.error = ""
+        _after_send(sup, msg)
+        s.commit()
+        return True
+    except ChannelError as exc:
+        msg.status = "failed"
+        msg.error = str(exc)
+        add_event(s, user.id, "error", f"{sup.name}: {exc}", sup.campaign_id, sup.id)
+        s.commit()
+        return False
+
+
+def _after_send(sup: Supplier, msg: Message) -> None:
+    sup.last_activity = now()
+    if msg.kind == "first" and sup.status == FOUND:
+        sup.status = CONTACTED
+    if msg.kind == "followup":
+        sup.followups_sent += 1
+
+
+def outreach(s, campaign: Campaign, llm: LLM, mailer: Mailer = send_email) -> int:
+    """Готовит/отправляет первые запросы с учётом дневного лимита. Возвращает число обработанных."""
+    user = campaign.user
+    left = daily_left(s, user, campaign.mode)
+    done = 0
+    brief = prompts.campaign_brief(campaign, user)
+    for sup in sorted(campaign.suppliers, key=lambda x: -x.relevance):
+        if left <= 0:
+            break
+        if sup.status != FOUND or sup.messages:
+            continue
+        if is_blocked(s, user.id, sup):
+            sup.status = DECLINED
+            continue
+        channel = preferred_channel(user, sup)
+        if channel is None:
+            sup.status = NO_CONTACT
+            continue
+        info = (f"{brief}\n\nКому пишем: {sup.name}\nРубрики: {sup.categories}\n"
+                f"О компании: {redact(sup.about)[:600]}")
+        res = llm.json("first_message", prompts.first_message(campaign.mode), info)
+        body = str(res.get("body", "")).strip()
+        if not body:
+            continue
+        msg = Message(supplier_id=sup.id, direction="out", channel=channel, kind="first",
+                      subject=str(res.get("subject") or campaign.product)[:500],
+                      body=body + "\n" + signature(user, campaign.mode), status="draft")
+        sup.messages.append(msg)
+        s.flush()
+        left -= 1
+        done += 1
+        if campaign.autonomy >= 1 and channel == "email":
+            deliver(s, msg, mailer)
+        else:
+            add_event(s, user.id, "approval", f"{sup.name}: запрос готов, отправьте его", campaign.id, sup.id)
+    s.commit()
+    return done
+
+
+def followups(s, campaign: Campaign, llm: LLM, mailer: Mailer = send_email) -> int:
+    """Одно напоминание, если собеседник молчит. Только почтой, с уровня «Разведчик»
+    и только при поиске поставщиков: покупателям без ответа повторно не пишем."""
+    if campaign.autonomy < 1 or campaign.mode == "sell":
+        return 0
+    border = now() - timedelta(hours=settings.followup_after_hours)
+    sent = 0
+    for sup in campaign.suppliers:
+        if sup.status != CONTACTED or sup.followups_sent >= 1 or sup.last_activity > border:
+            continue
+        if any(m.direction == "in" for m in sup.messages):
+            continue
+        last = sup.messages[-1] if sup.messages else None
+        if not last or last.channel != "email" or last.status != "sent":
+            continue
+        res = llm.json("followup", prompts.followup(campaign.mode), prompts.campaign_brief(campaign, campaign.user) +
+                       f"\n\nПервое сообщение:\n{redact(sup.messages[0].body)}")
+        body = str(res.get("body", "")).strip()
+        if not body:
+            continue
+        msg = Message(supplier_id=sup.id, direction="out", channel="email", kind="followup",
+                      subject="Re: " + (sup.messages[0].subject or campaign.product),
+                      body=body + "\n" + signature(campaign.user, campaign.mode), status="draft")
+        sup.messages.append(msg)
+        s.flush()
+        if deliver(s, msg, mailer):
+            sent += 1
+    s.commit()
+    return sent
+
+
+# ---------------------------------------------------------------- ответы поставщиков
+
+def transcript(sup: Supplier, limit: int = 12) -> str:
+    lines = []
+    for m in sup.messages[-limit:]:
+        if m.status in ("cancelled", "failed"):
+            continue
+        who = "Мы" if m.direction == "out" else "Собеседник"
+        if m.direction == "out" and m.status == "draft":
+            who = "Мы (черновик, не отправлен)"
+        lines.append(f"{who}: {redact(m.body)[:2000]}")
+    return "\n\n".join(lines)
+
+
+def _beyond_limit(campaign: Campaign, price: float) -> bool:
+    if not campaign.limit_price:
+        return False
+    return price > campaign.limit_price if campaign.mode == "buy" else price < campaign.limit_price
+
+
+def decide(campaign: Campaign, result: dict, incoming_text: str) -> tuple[bool, list[str], str]:
+    """Решает по правилам уровня: (можно ли отправить ответ сам, причины позвать человека, новый статус)."""
+    level = campaign.autonomy
+    stage = str(result.get("stage") or "asked")
+    reasons = human_reasons(incoming_text)
+    if result.get("needs_human"):
+        reasons.append(str(result.get("human_reason") or "ИИ просит решения человека"))
+
+    status = {"asked": REPLIED, "quoted": REPLIED, "negotiating": NEGOTIATING,
+              "agreed": AGREED, "declined": DECLINED}.get(stage, REPLIED)
+
+    price = (result.get("offer") or {}).get("price")
+    price = price if isinstance(price, (int, float)) else None
+
+    if stage == "negotiating" and level < 2:
+        reasons.append("поставщик предлагает торг — на вашем уровне ИИ не торгуется")
+    if stage == "agreed":
+        if level < 3:
+            reasons.append("поставщик согласен — подтвердите договорённость")
+            status = NEGOTIATING
+        elif price is None:
+            reasons.append("договорились, но цена не ясна")
+            status = NEGOTIATING
+        elif campaign.limit_price and _beyond_limit(campaign, price):
+            word = "выше вашего максимума" if campaign.mode == "buy" else "ниже вашего минимума"
+            reasons.append(f"цена {price:g} {word} {campaign.limit_price:g}")
+            status = NEGOTIATING
+
+    auto = level >= 1 and not reasons
+    return auto, list(dict.fromkeys(r for r in reasons if r)), status
+
+
+def handle_incoming(s, sup: Supplier, text: str, llm: LLM, *, channel: str = "email",
+                    external_id: str = "", subject: str = "", mailer: Mailer = send_email) -> Message | None:
+    """Сохраняет ответ поставщика и решает, что делать. Возвращает исходящий ответ (черновик или отправленный)."""
+    campaign = sup.campaign
+    user = campaign.user
+    sup.messages.append(Message(direction="in", channel=channel, kind="incoming", subject=subject[:500],
+                                body=text, status="received", external_id=external_id))
+    sup.last_activity = now()
+    # Ответ закрывает неотправленные черновики: ИИ напишет новый с учётом ответа.
+    for m in sup.messages:
+        if m.direction == "out" and m.status == "draft":
+            m.status = "cancelled"
+    s.flush()
+
+    if is_opt_out(text) and len(text) < 400:
+        _opt_out(s, sup)
+        return None
+
+    try:
+        result = llm.json("reply", prompts.reply(campaign.mode) + "\n\nТвой уровень самостоятельности: "
+                          + prompts.AUTONOMY_LEVELS[campaign.autonomy]["rules"],
+                          prompts.campaign_brief(campaign, user) + "\n\nПереписка:\n" + transcript(sup))
+    except LLMError as exc:
+        sup.needs_human = True
+        sup.human_reason = f"ИИ недоступен: {exc}"
+        sup.status = REPLIED if sup.status in (FOUND, CONTACTED) else sup.status
+        add_event(s, user.id, "needs_human", f"{sup.name} ответил, но ИИ недоступен — посмотрите сами",
+                  campaign.id, sup.id)
+        s.commit()
+        return None
+
+    if result.get("opted_out") or result.get("stage") == "declined":
+        _opt_out(s, sup, polite=bool(result.get("opted_out")))
+        return None
+
+    offer = result.get("offer") or {}
+    merged = dict(sup.offer or {})
+    for k, v in offer.items():
+        if v not in (None, "", []):
+            merged[k] = v
+    sup.offer = merged
+    sup.summary = str(result.get("summary") or sup.summary)[:2000]
+
+    auto, reasons, status = decide(campaign, result, text)
+    sup.status = status
+    sup.needs_human = bool(reasons)
+    sup.human_reason = "; ".join(reasons)
+
+    reply_text = str(result.get("reply") or "").strip()
+    out = None
+    if reply_text:
+        out = Message(direction="out", channel=channel, kind="reply",
+                      subject=("Re: " + subject.removeprefix("Re: ")) if subject else "",
+                      body=reply_text + "\n" + signature(user, campaign.mode), status="draft")
+        sup.messages.append(out)
+        s.flush()
+
+    if offer.get("price") is not None or offer.get("price_text"):
+        add_event(s, user.id, "offer", f"{sup.name}: {sup.summary or 'прислал предложение'}", campaign.id, sup.id)
+    if status == AGREED:
+        add_event(s, user.id, "agreed", f"{sup.name}: договорились. {sup.summary}", campaign.id, sup.id)
+    if reasons:
+        add_event(s, user.id, "needs_human", f"{sup.name}: нужен ваш ответ — {sup.human_reason}", campaign.id, sup.id)
+
+    if out is not None and auto and channel == "email":
+        deliver(s, out, mailer)
+    elif out is not None and not reasons:
+        add_event(s, user.id, "approval", f"{sup.name}: ответ готов, отправьте его", campaign.id, sup.id)
+    s.commit()
+    return out
+
+
+def _opt_out(s, sup: Supplier, polite: bool = True) -> None:
+    user = sup.campaign.user
+    sup.status = DECLINED
+    sup.needs_human = False
+    sup.human_reason = ""
+    sup.summary = sup.summary or "Отказался"
+    block(s, user.id, sup)
+    for m in sup.messages:
+        if m.direction == "out" and m.status == "draft":
+            m.status = "cancelled"
+    add_event(s, user.id, "declined", f"{sup.name}: отказался, больше не пишем", sup.campaign_id, sup.id)
+    s.commit()
+
+
+def process_mail(s, user: User, llm: LLM, fetch: Callable[[User, set[str], set[str]], list[Incoming]],
+                 mailer: Mailer = send_email) -> int:
+    """Забирает ответы поставщиков из почты и обрабатывает их."""
+    sups = s.scalars(
+        select(Supplier).join(Campaign)
+        .where(Campaign.user_id == user.id, Supplier.email != "",
+               Supplier.status.in_([CONTACTED, REPLIED, NEGOTIATING, AGREED]))
+        .order_by(Supplier.last_activity.desc())
+    ).all()
+    by_email: dict[str, Supplier] = {}
+    for sup in sups:
+        by_email.setdefault(sup.email.lower(), sup)
+    if not by_email:
+        return 0
+    known_ids = set(s.scalars(
+        select(Message.external_id).join(Supplier).join(Campaign)
+        .where(Campaign.user_id == user.id, Message.direction == "out", Message.external_id != "")
+    ).all())
+    count = 0
+    for inc in fetch(user, set(by_email), known_ids):
+        sup = None
+        if inc.in_reply_to:
+            msg = s.scalar(select(Message).where(Message.external_id == inc.in_reply_to))
+            if msg and msg.supplier.campaign.user_id == user.id:
+                sup = msg.supplier
+        sup = sup or by_email.get(inc.sender)
+        if not sup or (inc.message_id and s.scalar(select(Message).where(Message.external_id == inc.message_id))):
+            continue
+        handle_incoming(s, sup, inc.body, llm, channel="email", external_id=inc.message_id,
+                        subject=inc.subject, mailer=mailer)
+        count += 1
+    return count

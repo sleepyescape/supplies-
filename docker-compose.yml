@@ -1,0 +1,22 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://supplies:supplies@db:5432/supplies
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: supplies
+      POSTGRES_PASSWORD: supplies
+      POSTGRES_DB: supplies
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+volumes:
+  pgdata:
