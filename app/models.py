@@ -32,6 +32,17 @@ class User(Base):
     mail_login: Mapped[str] = mapped_column(String(255), default="")
     mail_password_enc: Mapped[str] = mapped_column(Text, default="")
     daily_limit: Mapped[int] = mapped_column(Integer, default=25)
+    # Куда писать в первую очередь: max | email
+    preferred_channel: Mapped[str] = mapped_column(String(16), default="max")
+    # Как ИИ представляется (см. persona.py)
+    persona_style: Mapped[str] = mapped_column(String(16), default="ai")
+    persona_name: Mapped[str] = mapped_column(String(255), default="")
+    persona_position: Mapped[str] = mapped_column(String(255), default="")
+    persona_intro: Mapped[str] = mapped_column(Text, default="")
+    persona_signature: Mapped[str] = mapped_column(Text, default="")
+    persona_set: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Уведомления через бота MAX
+    max_user_id: Mapped[str] = mapped_column(String(64), default="")
     tg_chat_id: Mapped[str] = mapped_column(String(64), default="")
     tg_link_code: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
@@ -121,7 +132,8 @@ class Message(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), index=True)
     direction: Mapped[str] = mapped_column(String(8))  # out | in
-    channel: Mapped[str] = mapped_column(String(32), default="email")  # email | manual
+    # email — отправляет сервис; max | manual — отправляет пользователь сам (кнопка «Открыть»)
+    channel: Mapped[str] = mapped_column(String(32), default="email")
     kind: Mapped[str] = mapped_column(String(16), default="reply")  # first | followup | reply | incoming
     subject: Mapped[str] = mapped_column(String(500), default="")
     body: Mapped[str] = mapped_column(Text)

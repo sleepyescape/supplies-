@@ -12,9 +12,9 @@ from typing import Callable, Protocol
 
 from sqlalchemy import func, select
 
-from . import prompts
+from . import persona, prompts
 from .channels import ChannelError, Incoming, mail_configured, send_email
-from .compliance import OPT_OUT_FOOTER, human_reasons, is_opt_out, normalize_contact, redact
+from .compliance import human_reasons, is_opt_out, normalize_contact, normalize_phone, redact
 from .config import settings
 from .llm import LLM, LLMError
 from .models import (
@@ -38,14 +38,12 @@ def add_event(s, user_id: int, kind: str, text: str, campaign_id: int | None = N
 
 
 def signature(user: User, mode: str = "buy") -> str:
-    company = user.company_name or "компании"
-    role = "по закупкам" if mode == "buy" else "отдела продаж"
-    lines = ["", "—", f"ИИ-помощник {role} {company}"]
-    human = ", ".join(x for x in (user.contact_name, user.contact_phone) if x)
-    if human:
-        lines.append(f"Ответственный сотрудник: {human}")
-    lines.append(OPT_OUT_FOOTER)
-    return "\n".join(lines)
+    return persona.signature(user, mode)
+
+
+def system_prompt(base: str, user: User, mode: str) -> str:
+    """Инструкция для ИИ + от чьего имени писать (выбор пользователя)."""
+    return base + "\n\nОт чьего имени: " + persona.identity_rules(user, mode)
 
 
 def contacts_of(sup: Supplier) -> list[str]:
@@ -83,9 +81,31 @@ def daily_left(s, user: User, mode: str) -> int:
     return max(0, left)
 
 
+MANUAL_CHANNELS = ("max", "manual")
+
+
+def mobile_number(sup: Supplier) -> str:
+    """Мобильный номер компании (+79…). MAX регистрируется по мобильному: городской туда не подходит."""
+    for raw in (sup.whatsapp, sup.phone):
+        digits = normalize_phone(raw.split("wa.me/")[-1] if raw and "wa.me/" in raw else raw or "")
+        if len(digits) == 11 and digits.startswith("79"):
+            return "+" + digits
+    return ""
+
+
+def has_mobile(sup: Supplier) -> bool:
+    return bool(mobile_number(sup))
+
+
 def preferred_channel(user: User, sup: Supplier) -> str | None:
-    if sup.email and mail_configured(user):
+    """email — отправит сервис сам; max/manual — подготовит текст, отправит пользователь."""
+    can_email = bool(sup.email and mail_configured(user))
+    if user.preferred_channel == "max" and has_mobile(sup):
+        return "max"
+    if can_email:
         return "email"
+    if has_mobile(sup):
+        return "max"
     if sup.phone or sup.whatsapp or sup.telegram or sup.email:
         return "manual"
     return None
@@ -249,7 +269,7 @@ def outreach(s, campaign: Campaign, llm: LLM, mailer: Mailer = send_email) -> in
             continue
         info = (f"{brief}\n\nКому пишем: {sup.name}\nРубрики: {sup.categories}\n"
                 f"О компании: {redact(sup.about)[:600]}")
-        res = llm.json("first_message", prompts.first_message(campaign.mode), info)
+        res = llm.json("first_message", system_prompt(prompts.first_message(campaign.mode), user, campaign.mode), info)
         body = str(res.get("body", "")).strip()
         if not body:
             continue
@@ -283,7 +303,8 @@ def followups(s, campaign: Campaign, llm: LLM, mailer: Mailer = send_email) -> i
         last = sup.messages[-1] if sup.messages else None
         if not last or last.channel != "email" or last.status != "sent":
             continue
-        res = llm.json("followup", prompts.followup(campaign.mode), prompts.campaign_brief(campaign, campaign.user) +
+        res = llm.json("followup", system_prompt(prompts.followup(campaign.mode), campaign.user, campaign.mode),
+                       prompts.campaign_brief(campaign, campaign.user) +
                        f"\n\nПервое сообщение:\n{redact(sup.messages[0].body)}")
         body = str(res.get("body", "")).strip()
         if not body:
@@ -370,8 +391,8 @@ def handle_incoming(s, sup: Supplier, text: str, llm: LLM, *, channel: str = "em
         return None
 
     try:
-        result = llm.json("reply", prompts.reply(campaign.mode) + "\n\nТвой уровень самостоятельности: "
-                          + prompts.AUTONOMY_LEVELS[campaign.autonomy]["rules"],
+        result = llm.json("reply", system_prompt(prompts.reply(campaign.mode), user, campaign.mode)
+                          + "\n\nТвой уровень самостоятельности: " + prompts.AUTONOMY_LEVELS[campaign.autonomy]["rules"],
                           prompts.campaign_brief(campaign, user) + "\n\nПереписка:\n" + transcript(sup))
     except LLMError as exc:
         sup.needs_human = True

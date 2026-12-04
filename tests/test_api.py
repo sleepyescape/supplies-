@@ -30,7 +30,15 @@ def test_full_flow(fake_llm):
         r = cl.post(f"/api/campaigns/{cid}/suppliers", json={"name": "Кофейня", "phone": "+7 900 111 22 33"})
         sid = r.json()["id"]
 
-        # агент готовит первое сообщение (почта не подключена → вручную)
+        # как представляться
+        r = cl.put("/api/me/persona", json={"style": "employee"})
+        assert r.status_code == 400  # без имени нельзя
+        r = cl.put("/api/me/persona", json={"style": "employee", "name": "Олег", "position": "директор"})
+        assert r.json()["persona"]["is_set"] and "Олег, директор" in r.json()["persona"]["preview"]["sell"]["signature"]
+        pv = cl.post("/api/me/persona/preview", json={"style": "assistant"}).json()
+        assert pv["sell"]["greeting"] == "Здравствуйте! Я помощник отдела продаж компании Пекарня."
+
+        # агент готовит первое сообщение (мобильный → MAX, отправляет пользователь)
         from app import agent
         with SessionLocal() as s:
             c = s.get(Supplier, sid).campaign
@@ -38,13 +46,16 @@ def test_full_flow(fake_llm):
 
         sup = cl.get(f"/api/suppliers/{sid}").json()
         draft = sup["messages"][0]
-        assert draft["status"] == "draft" and draft["channel"] == "manual"
+        assert draft["status"] == "draft" and draft["channel"] == "max"
+        assert draft["max_phone"] == "+79001112233" and draft["links"]["max"]
         assert draft["links"]["whatsapp"].startswith("https://wa.me/79001112233?text=")
+        assert "Олег, директор" in draft["body"]
 
         dash = cl.get("/api/dashboard").json()
         assert dash["drafts"][0]["supplier_id"] == sid
 
-        r = cl.post(f"/api/messages/{draft['id']}/approve", json={"body": "Исправленный текст"})
+        assert cl.post(f"/api/messages/{draft['id']}/approve", json={"channel": "email"}).status_code == 400
+        r = cl.post(f"/api/messages/{draft['id']}/approve", json={"body": "Исправленный текст", "channel": "max"})
         assert r.status_code == 200
         sup = r.json()
         assert sup["status"] == "contacted" and sup["messages"][0]["body"] == "Исправленный текст"

@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import agent, prompts
+from . import agent, persona, prompts
 from .channels import ChannelError, check_mail, mail_configured, manual_links
 from .config import settings
 from .db import SessionLocal, init_db
@@ -130,6 +130,16 @@ def me_out(u: User) -> dict:
         "contact_phone": u.contact_phone, "role": u.role, "daily_limit": u.daily_limit,
         "smtp_host": u.smtp_host, "smtp_port": u.smtp_port, "imap_host": u.imap_host, "imap_port": u.imap_port,
         "mail_login": u.mail_login, "mail_connected": mail_configured(u), "telegram_connected": bool(u.tg_chat_id),
+        "max_connected": bool(u.max_user_id), "preferred_channel": u.preferred_channel,
+        "persona": persona_out(u),
+    }
+
+
+def persona_out(u: User) -> dict:
+    return {
+        "style": u.persona_style, "name": u.persona_name, "position": u.persona_position,
+        "intro": u.persona_intro, "signature": u.persona_signature, "is_set": u.persona_set,
+        "preview": {"buy": persona.preview(u, "buy"), "sell": persona.preview(u, "sell")},
     }
 
 
@@ -150,6 +160,43 @@ class ProfileIn(BaseModel):
     imap_port: int | None = None
     mail_login: str | None = None
     mail_password: str | None = None
+    preferred_channel: str | None = None
+
+
+class PersonaIn(BaseModel):
+    style: str = "ai"
+    name: str = Field(default="", max_length=255)
+    position: str = Field(default="", max_length=255)
+    intro: str = Field(default="", max_length=500)
+    signature: str = Field(default="", max_length=1000)
+
+
+@app.put("/api/me/persona")
+def update_persona(data: PersonaIn, user: User = Depends(current_user), s=Depends(db)):
+    """Экран «Как представляться»: от чьего имени пишет ИИ и какая подпись."""
+    if data.style not in persona.STYLES:
+        raise HTTPException(400, "Неизвестный вариант")
+    if data.style == "employee" and not (data.name.strip() or user.contact_name):
+        raise HTTPException(400, "Укажите имя, от которого писать")
+    if data.style == "custom" and not data.intro.strip():
+        raise HTTPException(400, "Напишите, как представляться")
+    user.persona_style = data.style
+    user.persona_name = data.name.strip()
+    user.persona_position = data.position.strip()
+    user.persona_intro = data.intro.strip()
+    user.persona_signature = data.signature.strip()
+    user.persona_set = True
+    s.commit()
+    return me_out(user)
+
+
+@app.post("/api/me/persona/preview")
+def preview_persona(data: PersonaIn, user: User = Depends(current_user)):
+    """Предпросмотр без сохранения."""
+    draft = User(company_name=user.company_name, contact_name=user.contact_name, contact_phone=user.contact_phone,
+                 persona_style=data.style if data.style in persona.STYLES else "ai", persona_name=data.name,
+                 persona_position=data.position, persona_intro=data.intro, persona_signature=data.signature)
+    return {"buy": persona.preview(draft, "buy"), "sell": persona.preview(draft, "sell")}
 
 
 @app.put("/api/me")
@@ -161,6 +208,8 @@ def update_me(data: ProfileIn, user: User = Depends(current_user), s=Depends(db)
             setattr(user, field, value.strip() if isinstance(value, str) else value)
     if data.role in ("buyer", "supplier", "both"):
         user.role = data.role
+    if data.preferred_channel in ("max", "email"):
+        user.preferred_channel = data.preferred_channel
     if data.mail_password:
         user.mail_password_enc = encrypt(data.mail_password)
     s.commit()
@@ -178,13 +227,19 @@ def me_check_mail(user: User = Depends(current_user)):
     return {"ok": True}
 
 
-@app.post("/api/me/telegram-link")
-def telegram_link(user: User = Depends(current_user), s=Depends(db)):
-    if not (settings.telegram_bot_token and settings.telegram_bot_username):
-        raise HTTPException(400, "Бот для уведомлений не настроен администратором")
+@app.post("/api/me/notify-link")
+def notify_link(user: User = Depends(current_user), s=Depends(db)):
+    """Ссылки на ботов уведомлений с одноразовым кодом привязки."""
+    links = {}
     user.tg_link_code = secrets.token_urlsafe(12)
+    if settings.max_bot_token and settings.max_bot_username:
+        links["max"] = f"https://max.ru/{settings.max_bot_username}?start={user.tg_link_code}"
+    if settings.telegram_bot_token and settings.telegram_bot_username:
+        links["telegram"] = f"https://t.me/{settings.telegram_bot_username}?start={user.tg_link_code}"
+    if not links:
+        raise HTTPException(400, "Бот для уведомлений не настроен администратором")
     s.commit()
-    return {"url": f"https://t.me/{settings.telegram_bot_username}?start={user.tg_link_code}"}
+    return {**links, "code": user.tg_link_code}
 
 
 @app.delete("/api/me")
@@ -209,6 +264,8 @@ def meta():
         "search_configured": bool(configured_providers()),
         "llm_configured": llm_configured(),
         "telegram_configured": bool(settings.telegram_bot_token and settings.telegram_bot_username),
+        "max_configured": bool(settings.max_bot_token and settings.max_bot_username),
+        "persona_styles": persona.STYLES,
         "sell_daily_limit": settings.sell_daily_limit,
     }
 
@@ -383,8 +440,11 @@ def own_supplier(sid: int, user: User, s) -> Supplier:
 def message_out(m: Message, sup: Supplier) -> dict:
     d = {"id": m.id, "direction": m.direction, "channel": m.channel, "kind": m.kind, "subject": m.subject,
          "body": m.body, "status": m.status, "error": m.error, "at": m.created_at.isoformat() + "Z"}
-    if m.direction == "out" and m.channel == "manual":
+    if m.direction == "out" and m.channel in agent.MANUAL_CHANNELS:
         d["links"] = manual_links(sup.phone, sup.whatsapp, sup.telegram, m.body)
+        if agent.has_mobile(sup):
+            d["links"]["max"] = "https://max.ru/"
+            d["max_phone"] = agent.mobile_number(sup)
         if sup.email:
             from urllib.parse import quote
 
@@ -416,7 +476,9 @@ def paste_incoming(sid: int, data: TextIn, user: User = Depends(current_user), s
     if not llm_configured():
         raise HTTPException(400, "ИИ не настроен")
     try:
-        agent.handle_incoming(s, sup, data.text.strip(), get_llm(), channel="manual")
+        last_out = next((m for m in reversed(sup.messages) if m.direction == "out"), None)
+        channel = last_out.channel if last_out and last_out.channel in agent.MANUAL_CHANNELS else "max"
+        agent.handle_incoming(s, sup, data.text.strip(), get_llm(), channel=channel)
     except LLMError as exc:
         raise HTTPException(503, str(exc))
     return get_supplier(sid, user, s)
@@ -444,6 +506,7 @@ def send_own(sid: int, data: TextIn, user: User = Depends(current_user), s=Depen
 
 class ApproveIn(BaseModel):
     body: str | None = None
+    channel: str | None = None  # каким способом отправлено/отправить
 
 
 @app.post("/api/messages/{mid}/approve")
@@ -455,8 +518,10 @@ def approve_message(mid: int, data: ApproveIn, user: User = Depends(current_user
         raise HTTPException(400, "Сообщение уже обработано")
     if data.body:
         m.body = data.body.strip()
-    if m.channel == "manual" and agent.preferred_channel(user, m.supplier) == "email":
-        m.channel = "email"
+    if data.channel in ("email", "max", "manual"):
+        if data.channel == "email" and not (m.supplier.email and mail_configured(user)):
+            raise HTTPException(400, "Почта не подключена или у компании нет почты")
+        m.channel = data.channel
     ok = agent.deliver(s, m)
     m.supplier.needs_human = False if ok else m.supplier.needs_human
     s.commit()

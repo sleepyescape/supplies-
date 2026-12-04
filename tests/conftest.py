@@ -71,6 +71,8 @@ def make_user(s, mail=True, **kw):
     if mail:
         u.smtp_host, u.imap_host, u.mail_login = "smtp.test", "imap.test", "buyer@test.ru"
         u.mail_password_enc = encrypt("pw")
+    if "preferred_channel" not in kw:
+        u.preferred_channel = "max"
     s.add(u)
     s.commit()
     return u

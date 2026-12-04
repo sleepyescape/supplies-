@@ -58,7 +58,10 @@ class Settings:
     yandex_maps_api_key: str = field(default_factory=lambda: _env("YANDEX_MAPS_API_KEY"))
     twogis_api_key: str = field(default_factory=lambda: _env("TWOGIS_API_KEY"))
 
-    # Уведомления
+    # Уведомления: бот MAX (business.max.ru → чат-боты) и/или Telegram (@BotFather)
+    max_bot_token: str = field(default_factory=lambda: _env("MAX_BOT_TOKEN"))
+    max_bot_username: str = field(default_factory=lambda: _env("MAX_BOT_USERNAME"))
+    max_api_url: str = field(default_factory=lambda: _env("MAX_API_URL", "https://platform-api2.max.ru"))
     telegram_bot_token: str = field(default_factory=lambda: _env("TELEGRAM_BOT_TOKEN"))
     telegram_bot_username: str = field(default_factory=lambda: _env("TELEGRAM_BOT_USERNAME"))
 

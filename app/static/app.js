@@ -53,6 +53,8 @@ const FUNNEL = [
   ["negotiating", "#f59e0b"], ["agreed", "#16a34a"], ["declined", "#ef4444"],
 ];
 const badge = (st) => `<span class="badge ${STATUS[st]?.c || ""}">${esc(STATUS[st]?.t || st)}</span>`;
+const CHANNEL = { email: "почта", max: "MAX", manual: "вручную" };
+const chName = (c) => CHANNEL[c] || c;
 const modeName = (m) => (m === "sell" ? "Ищу покупателей" : "Ищу поставщиков");
 const who = (m, many) => (m === "sell" ? (many ? "покупатели" : "покупатель") : (many ? "поставщики" : "поставщик"));
 
@@ -124,7 +126,7 @@ function viewAuth(mode) {
   bindForm(form, async (d) => {
     if (reg) d.consent = !!d.consent;
     ME = await api(reg ? "/api/register" : "/api/login", { method: "POST", body: d });
-    go(reg ? "#/new" : "#/");
+    go(reg ? "#/persona" : "#/");
   });
 }
 
@@ -138,8 +140,9 @@ async function viewHome() {
   const found = contacted + (c.found || 0);
   const warns = [];
   if (!META.llm_configured) warns.push(`<div class="alert bad">ИИ не подключён: администратору нужно указать ключ OPENAI_API_KEY.</div>`);
-  if (!ME.mail_connected) warns.push(`<div class="alert">Почта не подключена — ИИ готовит сообщения, но отправлять их придётся вручную. <a href="#/settings">Подключить</a></div>`);
-  if (META.telegram_configured && !ME.telegram_connected) warns.push(`<div class="alert info">Подключите Telegram, чтобы получать уведомления. <a href="#/settings">Подключить</a></div>`);
+  if (!ME.mail_connected && ME.preferred_channel === "email") warns.push(`<div class="alert">Почта не подключена — ИИ готовит сообщения, но отправлять их придётся вручную. <a href="#/settings">Подключить</a></div>`);
+  if (!ME.persona.is_set) warns.push(`<div class="alert info">Выберите, как ИИ будет представляться собеседникам. <a href="#/persona">Настроить</a></div>`);
+  if ((META.max_configured || META.telegram_configured) && !ME.max_connected && !ME.telegram_connected) warns.push(`<div class="alert info">Подключите уведомления в MAX${META.telegram_configured ? " или Telegram" : ""}. <a href="#/settings">Подключить</a></div>`);
 
   layout(`
     <h1>Сводка</h1>
@@ -162,7 +165,7 @@ async function viewHome() {
     ${d.drafts.length ? `<h2>Ждут отправки <span class="badge accent">${d.drafts.length}</span></h2>
       <div class="card">${d.drafts.slice(0, 10).map((m) => `
         <div class="list-item link" data-go="#/s/${m.supplier_id}"><div class="dot"></div>
-          <div class="grow"><b>${esc(m.supplier)}</b><div class="small muted">${m.kind === "first" ? "Первое сообщение" : "Ответ"} · ${m.channel === "email" ? "почта" : "отправить вручную"}</div></div></div>`).join("")}
+          <div class="grow"><b>${esc(m.supplier)}</b><div class="small muted">${m.kind === "first" ? "Первое сообщение" : "Ответ"} · ${m.channel === "email" ? "почта" : "отправить в " + chName(m.channel)}</div></div></div>`).join("")}
       </div>` : ""}
 
     <h2>Поиски</h2>
@@ -363,16 +366,20 @@ async function viewSupplier(id) {
   const msgs = s.messages.map((m) => {
     if (m.direction === "out" && (m.status === "draft" || m.status === "failed")) {
       const links = m.links || {};
-      const manual = m.channel === "manual";
+      const manual = m.channel !== "email";
+      const canEmail = s.email && ME.mail_connected;
       return `<div class="bubble draft">
-        <div class="small" style="color:var(--warn);margin-bottom:6px">${m.status === "failed" ? "Не отправилось: " + esc(m.error) : manual ? "Черновик — отправьте сами в мессенджере или почте" : "Черновик — проверьте и отправьте"}</div>
+        <div class="small" style="color:var(--warn);margin-bottom:6px">${m.status === "failed" ? "Не отправилось: " + esc(m.error) : manual ? "Черновик — проверьте и отправьте сами: текст скопируется при нажатии" : "Черновик — проверьте и отправьте"}</div>
+        ${links.max ? `<div class="small muted">Номер в MAX: <b>${esc(m.max_phone)}</b> <button type="button" class="ghost" data-copytext="${esc(m.max_phone)}">копировать</button></div>` : ""}
         ${m.subject ? `<div class="small muted">Тема: ${esc(m.subject)}</div>` : ""}
         <textarea data-body="${m.id}" style="min-height:160px">${esc(m.body)}</textarea>
         <div class="row wrap-row" style="margin-top:8px">
           ${manual ? `
-            ${links.whatsapp ? `<a class="btn secondary" target="_blank" href="${esc(links.whatsapp)}" data-copy="${m.id}">WhatsApp</a>` : ""}
-            ${links.telegram ? `<a class="btn secondary" target="_blank" href="${esc(links.telegram)}" data-copy="${m.id}">Telegram</a>` : ""}
-            ${links.email ? `<a class="btn secondary" href="${esc(links.email)}">Почта</a>` : ""}
+            ${links.max ? `<a class="btn" target="_blank" href="${esc(links.max)}" data-copy="${m.id}" data-ch="max">Скопировать и открыть MAX</a>` : ""}
+            ${canEmail ? `<button class="secondary" data-approve="${m.id}" data-send="email">Отправить письмом</button>` : ""}
+            ${links.whatsapp ? `<a class="btn secondary" target="_blank" href="${esc(links.whatsapp)}" data-copy="${m.id}" data-ch="manual">WhatsApp</a>` : ""}
+            ${links.telegram ? `<a class="btn secondary" target="_blank" href="${esc(links.telegram)}" data-copy="${m.id}" data-ch="manual">Telegram</a>` : ""}
+            ${links.email && !canEmail ? `<a class="btn secondary" href="${esc(links.email)}" data-ch="manual">Почта</a>` : ""}
             ${links.call ? `<a class="btn ghost" href="${esc(links.call)}">Позвонить</a>` : ""}
             <button class="ok" data-approve="${m.id}">✓ Я отправил</button>`
           : `<button data-approve="${m.id}">Отправить</button>`}
@@ -381,7 +388,7 @@ async function viewSupplier(id) {
       </div>`;
     }
     const cls = m.direction === "in" ? "in" : "out";
-    return `<div class="bubble ${cls} ${m.status}">${esc(m.body)}<div class="meta">${m.direction === "in" ? who(s.campaign.mode) : "Мы"} · ${m.channel === "email" ? "почта" : "вручную"} · ${timeAgo(m.at)}${m.status === "cancelled" ? " · не отправлено" : ""}</div></div>`;
+    return `<div class="bubble ${cls} ${m.status}">${esc(m.body)}<div class="meta">${m.direction === "in" ? who(s.campaign.mode) : "Мы"} · ${chName(m.channel)} · ${timeAgo(m.at)}${m.status === "cancelled" ? " · не отправлено" : ""}</div></div>`;
   }).join("");
 
   layout(`<a class="back" href="#/c/${s.campaign.id}">‹ ${esc(s.campaign.product)}</a>
@@ -424,15 +431,24 @@ async function viewSupplier(id) {
   `, "campaigns");
 
   const refresh = () => viewSupplier(id);
+  const sentVia = {};
+  document.querySelectorAll("[data-ch]").forEach((a) => a.addEventListener("click", () => {
+    const id = a.dataset.copy || a.closest(".bubble").querySelector("[data-body]").dataset.body;
+    sentVia[id] = a.dataset.ch;
+  }));
   document.querySelectorAll("[data-copy]").forEach((a) => a.addEventListener("click", () => {
     const t = document.querySelector(`[data-body="${a.dataset.copy}"]`).value;
-    navigator.clipboard?.writeText(t).then(() => toast("Текст скопирован"), () => {});
+    navigator.clipboard?.writeText(t).then(() => toast("Текст скопирован — вставьте его в чат"), () => {});
+  }));
+  document.querySelectorAll("[data-copytext]").forEach((b) => b.addEventListener("click", () => {
+    navigator.clipboard?.writeText(b.dataset.copytext).then(() => toast("Номер скопирован"), () => {});
   }));
   document.querySelectorAll("[data-approve]").forEach((b) => b.addEventListener("click", async () => {
     b.disabled = true;
     try {
       const body = document.querySelector(`[data-body="${b.dataset.approve}"]`).value;
-      await api(`/api/messages/${b.dataset.approve}/approve`, { method: "POST", body: { body } });
+      const channel = b.dataset.send || sentVia[b.dataset.approve] || undefined;
+      await api(`/api/messages/${b.dataset.approve}/approve`, { method: "POST", body: { body, channel } });
       toast("Отправлено"); refresh();
     } catch (e) { toast(e.message); b.disabled = false; }
   }));
@@ -466,7 +482,23 @@ const MAIL_PRESETS = {
 
 function viewSettings() {
   const u = ME;
+  const st = META.persona_styles[u.persona.style] || META.persona_styles.ai;
   layout(`<h1>Настройки</h1>
+    <div class="card link" data-go="#/persona">
+      <div class="row spread"><h3>Как представляться</h3><span class="badge accent">${esc(st.name)}</span></div>
+      <p class="small muted">${esc(u.persona.preview[u.role === "supplier" ? "sell" : "buy"].greeting)}</p>
+      <span class="small" style="color:var(--accent)">Изменить ›</span>
+    </div>
+
+    <form id="chan" class="card">
+      <h3>Куда писать в первую очередь</h3>
+      <div class="choice two" id="pc">
+        <input type="hidden" name="preferred_channel" value="${u.preferred_channel}">
+        <div class="option ${u.preferred_channel === "max" ? "on" : ""}" data-value="max"><b>MAX</b><span>Если у компании есть мобильный. ИИ готовит текст — вы отправляете кнопкой.</span></div>
+        <div class="option ${u.preferred_channel === "email" ? "on" : ""}" data-value="email"><b>Почта</b><span>ИИ отправляет и отвечает сам (нужна подключённая почта).</span></div>
+      </div>
+    </form>
+
     <form id="prof" class="card">
       <h3>Компания</h3>
       <label>Название</label><input name="company_name" value="${esc(u.company_name)}">
@@ -496,9 +528,12 @@ function viewSettings() {
     </form>
 
     <div class="card">
-      <div class="row spread"><h3>Уведомления в Telegram</h3>${u.telegram_connected ? `<span class="badge ok">подключены</span>` : ""}</div>
+      <h3>Уведомления</h3>
       <p class="small muted">Бот пришлёт, когда кого-то нашли, кто-то ответил или нужен ваш ответ.</p>
-      ${META.telegram_configured ? `<button class="secondary full" id="tg">${u.telegram_connected ? "Подключить заново" : "Подключить Telegram"}</button>` : `<p class="small muted">Бот не настроен администратором.</p>`}
+      ${META.max_configured || META.telegram_configured ? `<div class="row wrap-row">
+        ${META.max_configured ? `<button class="secondary" data-notify="max">${u.max_connected ? "MAX ✓ — заново" : "Подключить MAX"}</button>` : ""}
+        ${META.telegram_configured ? `<button class="secondary" data-notify="telegram">${u.telegram_connected ? "Telegram ✓ — заново" : "Подключить Telegram"}</button>` : ""}
+      </div>` : `<p class="small muted">Бот не настроен администратором.</p>`}
     </div>
 
     <div class="card">
@@ -532,15 +567,79 @@ function viewSettings() {
     catch (err) { toast(err.message); }
     e.target.disabled = false;
   });
-  const tg = document.getElementById("tg");
-  if (tg) tg.addEventListener("click", async () => {
-    const r = await api("/api/me/telegram-link", { method: "POST" });
-    location.href = r.url;
+  bindGo();
+  choice(document.getElementById("pc"), "preferred_channel", async (v) => {
+    ME = await api("/api/me", { method: "PUT", body: { preferred_channel: v } });
+    toast(v === "max" ? "Сначала MAX" : "Сначала почта");
   });
+  document.querySelectorAll("[data-notify]").forEach((b) => b.addEventListener("click", async () => {
+    const r = await api("/api/me/notify-link", { method: "POST" });
+    location.href = r[b.dataset.notify];
+  }));
   document.getElementById("logout").addEventListener("click", async () => { await api("/api/logout", { method: "POST" }); ME = null; go("#/login"); });
   document.getElementById("delme").addEventListener("click", async () => {
     if (!confirm("Удалить аккаунт и все данные без возможности восстановления?")) return;
     await api("/api/me", { method: "DELETE" }); ME = null; go("#/register");
+  });
+}
+
+// ------------------------------------------------------------ как представляться
+function viewPersona() {
+  const p = ME.persona;
+  const first = !p.is_set;
+  const previewMode = ME.role === "supplier" ? "sell" : "buy";
+  const opts = Object.entries(META.persona_styles).map(([k, v]) => `
+    <div class="option ${p.style === k ? "on" : ""}" data-value="${k}"><b>${esc(v.name)}</b><span>${esc(v.short)}</span></div>`).join("");
+  layout(`${first ? "" : `<a class="back" href="#/settings">‹ Настройки</a>`}
+    <h1>Как представляться</h1>
+    <p class="muted">От чьего имени ИИ пишет поставщикам и покупателям.</p>
+    <form id="f">
+      <div class="choice" id="st"><input type="hidden" name="style" value="${esc(p.style)}">${opts}</div>
+      <div id="f-employee">
+        <label>Имя</label><input name="name" value="${esc(p.name || ME.contact_name)}" placeholder="Анна">
+        <label>Должность (необязательно)</label><input name="position" value="${esc(p.position)}" placeholder="менеджер по закупкам">
+      </div>
+      <div id="f-custom">
+        <label>Как представиться</label>
+        <textarea name="intro" placeholder="Меня зовут Анна, я занимаюсь закупками в сети кофеен «Зерно».">${esc(p.intro)}</textarea>
+        <label>Подпись (необязательно)</label>
+        <textarea name="signature" style="min-height:70px" placeholder="Анна, кофейни «Зерно»&#10;+7 900 000-00-00">${esc(p.signature)}</textarea>
+      </div>
+      <h2>Так будет выглядеть</h2>
+      <div class="chips"><button type="button" class="chip ${previewMode === "buy" ? "on" : ""}" data-pm="buy">Поставщикам</button><button type="button" class="chip ${previewMode === "sell" ? "on" : ""}" data-pm="sell">Покупателям</button></div>
+      <div class="bubble out" id="pv" style="max-width:100%"></div>
+      <div class="alert info small" style="margin-top:12px">При любом варианте: если собеседник прямо спросит «вы бот?», ИИ ответит честно. Строка «ответьте „нет“ — больше не напишем» остаётся всегда: без неё предложения покупателям считаются рекламой без согласия.</div>
+      <button class="full" type="submit">${first ? "Сохранить и продолжить" : "Сохранить"}</button>
+    </form>`, "settings");
+
+  const form = document.getElementById("f");
+  let pm = previewMode;
+  let timer = null;
+  const show = () => {
+    const style = form.elements.style.value;
+    document.getElementById("f-employee").classList.toggle("hidden", style !== "employee");
+    document.getElementById("f-custom").classList.toggle("hidden", style !== "custom");
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const d = Object.fromEntries(new FormData(form));
+      try {
+        const r = await api("/api/me/persona/preview", { method: "POST", body: d });
+        document.getElementById("pv").textContent = `${r[pm].greeting}\n…\n\n${r[pm].signature}`;
+      } catch (_) { /* ничего */ }
+    }, 250);
+  };
+  choice(document.getElementById("st"), "style", show);
+  form.addEventListener("input", show);
+  document.querySelectorAll("[data-pm]").forEach((b) => b.addEventListener("click", () => {
+    pm = b.dataset.pm;
+    document.querySelectorAll("[data-pm]").forEach((x) => x.classList.toggle("on", x === b));
+    show();
+  }));
+  show();
+  bindForm(form, async (d) => {
+    ME = await api("/api/me/persona", { method: "PUT", body: d });
+    toast("Сохранено");
+    go(first ? "#/new" : "#/settings");
   });
 }
 
@@ -559,6 +658,7 @@ async function route() {
     if (h === "#/campaigns") return await viewCampaigns();
     if (h === "#/new") return viewNew();
     if (h === "#/settings") return viewSettings();
+    if (h === "#/persona") return viewPersona();
     if ((m = h.match(/^#\/c\/(\d+)$/))) return await viewCampaign(m[1]);
     if ((m = h.match(/^#\/s\/(\d+)$/))) return await viewSupplier(m[1]);
     go("#/");

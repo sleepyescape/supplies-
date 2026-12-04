@@ -85,12 +85,60 @@ def test_level1_sends_email_and_respects_daily_limit(session, fake_llm, mailer):
     assert len(mailer.sent) == 2  # лимит на сегодня исчерпан
 
 
-def test_without_mail_goes_manual(session, fake_llm, mailer):
-    u = make_user(session, mail=False)
+def test_mobile_goes_to_max_draft_even_on_level3(session, fake_llm, mailer):
+    u = make_user(session, mail=True)  # почта есть, но главный канал — MAX
     c = make_campaign(session, u, autonomy=3)
-    sup = add_sup(session, c, email="", phone="+7 900 111 22 33")
+    sup = add_sup(session, c, phone="+7 900 111 22 33")
     agent.outreach(session, c, fake_llm, mailer)
-    assert mailer.sent == [] and sup.messages[0].channel == "manual" and sup.messages[0].status == "draft"
+    assert mailer.sent == [] and sup.messages[0].channel == "max" and sup.messages[0].status == "draft"
+
+
+def test_landline_falls_back_to_email_then_manual(session, fake_llm, mailer):
+    u = make_user(session, mail=True)
+    c = make_campaign(session, u, autonomy=1)
+    by_mail = add_sup(session, c, name="A", phone="+7 (843) 200-00-00")
+    no_mail = add_sup(session, c, name="B", email="", phone="+7 (843) 200-00-01")
+    agent.outreach(session, c, fake_llm, mailer)
+    assert by_mail.messages[0].channel == "email" and by_mail.status == CONTACTED
+    assert no_mail.messages[0].channel == "manual" and no_mail.messages[0].status == "draft"
+
+
+def test_email_preferred(session, fake_llm, mailer):
+    u = make_user(session, mail=True, preferred_channel="email")
+    c = make_campaign(session, u, autonomy=1)
+    sup = add_sup(session, c, phone="+7 900 111 22 33")
+    agent.outreach(session, c, fake_llm, mailer)
+    assert sup.messages[0].channel == "email" and len(mailer.sent) == 1
+
+
+def test_mobile_number_detection():
+    assert agent.mobile_number(Supplier(phone="8 (900) 111-22-33")) == "+79001112233"
+    assert agent.mobile_number(Supplier(phone="+7 843 200 00 00")) == ""
+    assert agent.mobile_number(Supplier(phone="", whatsapp="https://wa.me/79005556677")) == "+79005556677"
+
+
+def test_persona_employee_in_prompt_and_signature(session, fake_llm, mailer):
+    u = make_user(session, preferred_channel="email", persona_style="employee", persona_name="Анна",
+                  persona_position="менеджер по закупкам", contact_phone="+7 900 000 00 00")
+    c = make_campaign(session, u, autonomy=1)
+    add_sup(session, c)
+    agent.outreach(session, c, fake_llm, mailer)
+    system = [x for x in fake_llm.calls if x[0] == "first_message"][0][1]
+    assert "Анна, менеджер по закупкам компании Ромашка" in system
+    assert "ответь честно" in system  # на прямой вопрос «вы бот?»
+    body = mailer.sent[0]["body"]
+    assert "Анна, менеджер по закупкам\nРомашка" in body and "ИИ" not in body.split("—")[-1].split("Если")[0]
+    assert "ответьте «нет»" in body
+
+
+def test_persona_custom_signature(session):
+    from app import persona
+    u = make_user(session, persona_style="custom", persona_intro="Я Пётр из «Ромашки».",
+                  persona_signature="Пётр\nРомашка")
+    assert persona.intro(u, "buy") == "Я Пётр из «Ромашки»."
+    sig = persona.signature(u, "sell")
+    assert sig.startswith("\n—\nПётр\nРомашка") and "ответьте «нет»" in sig
+    assert persona.preview(u, "buy")["greeting"] == "Здравствуйте! Я Пётр из «Ромашки»."
 
 
 def test_sell_mode_has_lower_limit_and_no_followups(session, fake_llm, mailer, monkeypatch):
