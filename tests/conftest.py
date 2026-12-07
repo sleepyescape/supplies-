@@ -2,6 +2,7 @@ import os
 
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 os.environ["WORKER_ENABLED"] = "0"
+os.environ["OSM_SEARCH"] = "false"  # тесты без сети
 os.environ["ENV_FILE"] = "/nonexistent"
 os.environ.pop("OPENAI_API_KEY", None)
 

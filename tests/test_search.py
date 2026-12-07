@@ -32,3 +32,38 @@ def test_website_extract():
     assert info["telegram"] == "https://t.me/pakprom"
     assert info["contact_links"] == ["https://pak.ru/contacts"]
     assert "Производство пакетов" in info["about"]
+
+
+def test_osm_parse():
+    from app.search import osm
+    data = [
+        {"osm_type": "node", "osm_id": 42, "category": "shop", "type": "wholesale", "name": "ПакОпт",
+         "display_name": "ПакОпт, 5, улица Мира, Казань, Россия",
+         "extratags": {"contact:phone": "+7 843 111-22-33;+7 900 000-00-00", "website": "https://pakopt.ru",
+                       "contact:telegram": "@pakopt", "email": "opt@pakopt.ru"}},
+        {"osm_type": "way", "osm_id": 1, "category": "highway", "type": "residential", "name": "улица Мира"},
+        {"osm_type": "way", "osm_id": 2, "category": "building", "type": "yes", "name": "Дом"},
+    ]
+    out = osm.parse(data)
+    assert len(out) == 1
+    c = out[0]
+    assert c.phone == "+7 843 111-22-33" and c.website == "https://pakopt.ru" and c.email == "opt@pakopt.ru"
+    assert c.telegram == "https://t.me/pakopt" and c.address == "5, улица Мира, Казань, Россия"
+    assert c.source == "osm" and c.source_url == "https://www.openstreetmap.org/node/42"
+    assert osm.parse({"error": "x"}) == []
+
+
+def test_osm_request():
+    import httpx
+    from app.search import osm
+    seen = {}
+
+    def handler(req):
+        seen.update(dict(req.url.params))
+        seen["ua"] = req.headers.get("user-agent")
+        return httpx.Response(200, json=[])
+
+    p = osm.OsmProvider(client=httpx.Client(transport=httpx.MockTransport(handler),
+                                            headers={"User-Agent": osm.USER_AGENT}), min_interval=0)
+    assert p.search("упаковка", "Казань") == []
+    assert seen["q"] == "упаковка, Казань" and seen["extratags"] == "1" and seen["ua"] == osm.USER_AGENT

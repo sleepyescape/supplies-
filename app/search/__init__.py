@@ -1,4 +1,4 @@
-"""Поиск поставщиков: карты (Яндекс, 2ГИС) + сбор контактов с сайтов."""
+"""Поиск поставщиков: карты (Яндекс, 2ГИС, OpenStreetMap) + сбор контактов с сайтов."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -29,6 +29,7 @@ class SearchProvider:
 
 def configured_providers() -> list[SearchProvider]:
     from ..config import settings
+    from .osm import OsmProvider
     from .twogis import TwoGisProvider
     from .yandex_orgs import YandexOrgsProvider
 
@@ -37,4 +38,6 @@ def configured_providers() -> list[SearchProvider]:
         providers.append(YandexOrgsProvider(settings.yandex_maps_api_key))
     if settings.twogis_api_key:
         providers.append(TwoGisProvider(settings.twogis_api_key))
+    if settings.osm_search:  # бесплатно, без ключа
+        providers.append(OsmProvider())
     return providers

@@ -162,7 +162,7 @@ def run_search(s, campaign: Campaign, llm: LLM, providers: list[SearchProvider],
     user = campaign.user
     if not providers:
         campaign.search_note = ("Поиск по картам не подключён: администратор должен указать ключ "
-                                "YANDEX_MAPS_API_KEY или TWOGIS_API_KEY. Поставщиков можно добавить вручную.")
+                                "YANDEX_MAPS_API_KEY или TWOGIS_API_KEY либо включить OSM_SEARCH. Поставщиков можно добавить вручную.")
         campaign.status = "active"
         add_event(s, user.id, "error", f"«{campaign.product}»: поиск по картам не подключён", campaign.id)
         s.commit()
