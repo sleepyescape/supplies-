@@ -192,6 +192,12 @@
     ["PATCH", /^\/api\/campaigns\/(\d+)$/, (b, id) => { const c = campaigns.find((x) => x.id === +id); if (b.status === "searching") { c.status = "searching"; simulateSearch(c); } else if (b.status) c.status = b.status; if (b.autonomy != null) c.autonomy = b.autonomy; return camp(c); }],
     ["DELETE", /^\/api\/campaigns\/(\d+)$/, () => { throw "В демо удалять нельзя"; }],
     ["POST", /^\/api\/campaigns\/(\d+)\/suppliers$/, (b, id) => { const s = S(++seq, +id, b.name, "found", 100, { phone: b.phone || "", email: b.email || "", source: "manual" }); suppliers.push(s); return brief(s); }],
+    ["POST", /^\/api\/campaigns\/(\d+)\/suppliers\/bulk$/, (b, id) => { let added = 0;
+      for (const line of (b.text || "").split("\n")) { const t = line.trim(); if (!t) continue;
+        const phone = (t.match(/(?:\+7|8)[\d\s()\-]{10,}/) || [""])[0].trim(), email = (t.match(/\S+@\S+\.\w+/) || [""])[0];
+        const name = t.replace(phone, "").replace(email, "").replace(/[,;]+/g, " ").replace(/\s+/g, " ").trim() || email || phone;
+        suppliers.push(S(++seq, +id, name, "found", 100, { phone, email, source: "manual" })); added++; }
+      return { added, skipped: 0 }; }],
     ["GET", /^\/api\/suppliers\/(\d+)$/, (b, id) => full(sup(id))],
     ["DELETE", /^\/api\/suppliers\/(\d+)$/, () => { throw "В демо удалять нельзя"; }],
     ["POST", /^\/api\/suppliers\/(\d+)\/incoming$/, (b, id) => { const s = sup(id); s.messages.forEach((m) => { if (m.status === "draft") m.status = "cancelled"; });

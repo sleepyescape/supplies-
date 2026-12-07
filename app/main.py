@@ -24,7 +24,7 @@ from .models import (
     AGREED, DECLINED, FOUND, NEGOTIATING, REPLIED, SUPPLIER_STATUSES,
     Campaign, Event, Message, Supplier, User, now,
 )
-from .search import configured_providers
+from .search import Candidate, configured_providers
 from .security import encrypt, hash_password, verify_password
 
 log = logging.getLogger(__name__)
@@ -452,6 +452,39 @@ def add_supplier(cid: int, data: SupplierIn, bg: BackgroundTasks, user: User = D
     s.commit()
     bg.add_task(kick_worker)
     return supplier_brief(sup)
+
+
+class BulkIn(BaseModel):
+    text: str = Field(min_length=1, max_length=50_000)
+
+
+@app.post("/api/campaigns/{cid}/suppliers/bulk")
+def add_suppliers_bulk(cid: int, data: BulkIn, bg: BackgroundTasks, user: User = Depends(current_user),
+                       s=Depends(db)):
+    """Список компаний, вставленный пользователем: строка — компания."""
+    from .search.bulk import parse_bulk
+
+    c = own_campaign(cid, user, s)
+    seen = {agent._dedup_key(Candidate(name=x.name, website=x.website, phone=x.phone)) for x in c.suppliers}
+    added = skipped = 0
+    for cand in parse_bulk(data.text):
+        key = agent._dedup_key(cand)
+        if key in seen:
+            skipped += 1
+            continue
+        seen.add(key)
+        sup = Supplier(campaign_id=c.id, name=cand.name, email=cand.email, phone=cand.phone,
+                       website=cand.website, telegram=cand.telegram, source="manual", relevance=100, status=FOUND)
+        c.suppliers.append(sup)
+        s.flush()
+        if agent.is_blocked(s, user.id, sup):
+            sup.status = DECLINED
+            sup.summary = "Ранее просил не писать"
+        added += 1
+    s.commit()
+    if added:
+        bg.add_task(kick_worker)
+    return {"added": added, "skipped": skipped}
 
 
 # ---------------------------------------------------------------- собеседник и переписка

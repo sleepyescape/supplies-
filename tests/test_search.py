@@ -67,3 +67,48 @@ def test_osm_request():
                                             headers={"User-Agent": osm.USER_AGENT}), min_interval=0)
     assert p.search("упаковка", "Казань") == []
     assert seen["q"] == "упаковка, Казань" and seen["extratags"] == "1" and seen["ua"] == osm.USER_AGENT
+
+
+def test_overpass():
+    from app.search import overpass
+    assert overpass.stems("Бумажные стаканы оптом Казань", "Казань") == ["бумажн", "стака"]
+    q = overpass.build_query(["стака"], 'Казань"', 20)
+    assert 'area["name"="Казань"]' in q and '["shop"]["name"~"стака",i]' in q and "out center tags 20" in q
+    data = {"elements": [
+        {"type": "node", "id": 7, "tags": {"name": "ПакОпт", "shop": "wholesale", "phone": "+7 843 1",
+                                          "addr:street": "Мира", "addr:housenumber": "5", "contact:website": "pak.ru"}},
+        {"type": "way", "id": 8, "tags": {"shop": "kiosk"}}]}
+    out = overpass.parse(data, "Казань")
+    assert len(out) == 1 and out[0].address == "Казань, Мира 5" and out[0].website == "pak.ru"
+    assert out[0].source_url == "https://www.openstreetmap.org/node/7"
+    assert overpass.OverpassProvider(client=None).search("опт", "Казань") == []  # нечего искать — без запроса
+
+
+def test_dadata():
+    import httpx
+    from app.search import dadata
+    data = {"suggestions": [
+        {"value": "ООО \"ПАКОПТ\"", "data": {"inn": "1655000000", "okved": "46.49", "state": {"status": "ACTIVE"},
+                                           "address": {"value": "г Казань, ул Мира, д 5"}, "phones": None}},
+        {"value": "ООО \"СТАРОЕ\"", "data": {"state": {"status": "LIQUIDATED"}, "address": {"value": "г Казань"}}},
+        {"value": "ООО \"МОСКВА\"", "data": {"state": {"status": "ACTIVE"}, "address": {"value": "г Москва"}}}]}
+    out = dadata.parse(data, "Казань")
+    assert [c.name for c in out] == ['ООО "ПАКОПТ"'] and "ИНН 1655000000" in out[0].about
+    seen = {}
+
+    def handler(req):
+        seen["auth"] = req.headers["authorization"]
+        seen["body"] = req.content.decode()
+        return httpx.Response(200, json=data)
+
+    p = dadata.DaDataProvider("k", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert len(p.search("упаковка", "Казань")) == 1
+    assert seen["auth"] == "Token k" and '"region"' in seen["body"]
+
+
+def test_bulk_parse():
+    from app.search.bulk import parse_bulk
+    out = parse_bulk("ПакОпт, +7 (843) 111-22-33, pakopt.ru\n\nТара+; info@tara.ru; @tara_opt\n8 900 123 45 67")
+    assert [c.name for c in out] == ["ПакОпт", "Тара+", "8 900 123 45 67"]
+    assert out[0].phone == "+7 (843) 111-22-33" and out[0].website == "pakopt.ru"
+    assert out[1].email == "info@tara.ru" and out[1].telegram == "https://t.me/tara_opt"

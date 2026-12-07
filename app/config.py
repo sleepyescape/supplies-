@@ -57,6 +57,7 @@ class Settings:
     # Поиск
     yandex_maps_api_key: str = field(default_factory=lambda: _env("YANDEX_MAPS_API_KEY"))
     twogis_api_key: str = field(default_factory=lambda: _env("TWOGIS_API_KEY"))
+    dadata_api_key: str = field(default_factory=lambda: _env("DADATA_API_KEY"))
     osm_search: bool = field(default_factory=lambda: _env("OSM_SEARCH", "true").lower() in ("1", "true", "yes"))
 
     # Уведомления: бот MAX (business.max.ru → чат-боты) и/или Telegram (@BotFather)

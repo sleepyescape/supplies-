@@ -299,6 +299,7 @@ async function viewCampaign(id) {
         ${c.status === "paused" ? `<button class="secondary" data-act="active">▶ Продолжить</button>` : c.status !== "done" ? `<button class="secondary" data-act="paused">❚❚ Пауза</button>` : ""}
         <button class="secondary" data-act="searching">Искать ещё</button>
         <button class="ghost" id="add">＋ Добавить вручную</button>
+        <button class="ghost" id="addbulk">📋 Вставить списком</button>
       </div>
     </div>
     <form id="addf" class="card hidden">
@@ -309,6 +310,13 @@ async function viewCampaign(id) {
       <label>Telegram</label><input name="telegram" placeholder="@username">
       <label>Заметка</label><input name="note">
       <p></p><button class="full" type="submit">Добавить</button>
+    </form>
+    <form id="bulkf" class="card hidden">
+      <h3>Вставить список</h3>
+      <p class="muted small">Одна строка — одна компания: название, телефон, почта, сайт, @telegram в любом порядке.
+        Например, из своих контактов, с выставки или из каталога.</p>
+      <textarea name="text" required placeholder="ПакОпт, +7 843 111-22-33, pakopt.ru&#10;Тара+ info@tara.ru"></textarea>
+      <p></p><button class="full" type="submit">Добавить всех</button>
     </form>
     <div class="chips">${tabs.map(([k, t]) => `<button class="chip ${filter === k ? "on" : ""}" data-f="${k}">${t}</button>`).join("")}</div>
     ${list.length ? list.map(supplierCard).join("") : `<div class="card empty">${c.status === "searching" ? "ИИ ищет компании, обновите страницу через минуту." : "Здесь пусто."}</div>`}
@@ -326,6 +334,12 @@ async function viewCampaign(id) {
     toast("Уровень изменён");
   });
   document.getElementById("add").addEventListener("click", () => document.getElementById("addf").classList.toggle("hidden"));
+  document.getElementById("addbulk").addEventListener("click", () => document.getElementById("bulkf").classList.toggle("hidden"));
+  bindForm(document.getElementById("bulkf"), async (d) => {
+    const r = await api(`/api/campaigns/${id}/suppliers/bulk`, { method: "POST", body: d });
+    toast(`Добавлено: ${r.added}` + (r.skipped ? `, уже были: ${r.skipped}` : ""));
+    viewCampaign(id);
+  });
   bindForm(document.getElementById("addf"), async (d) => {
     await api(`/api/campaigns/${id}/suppliers`, { method: "POST", body: d });
     toast("Добавлено");

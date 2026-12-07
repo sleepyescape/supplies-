@@ -29,6 +29,9 @@ def test_full_flow(fake_llm):
 
         r = cl.post(f"/api/campaigns/{cid}/suppliers", json={"name": "Кофейня", "phone": "+7 900 111 22 33"})
         sid = r.json()["id"]
+        r = cl.post(f"/api/campaigns/{cid}/suppliers/bulk",
+                    json={"text": "Кофейня, +7 900 111 22 33\nЧайная, chai@mail.ru\nЧайная, chai@mail.ru"})
+        assert r.json() == {"added": 1, "skipped": 2}
 
         # как представляться
         r = cl.put("/api/me/persona", json={"style": "employee"})
@@ -52,7 +55,7 @@ def test_full_flow(fake_llm):
         assert "Олег, директор" in draft["body"]
 
         dash = cl.get("/api/dashboard").json()
-        assert dash["drafts"][0]["supplier_id"] == sid
+        assert sid in [d["supplier_id"] for d in dash["drafts"]]
 
         assert cl.post(f"/api/messages/{draft['id']}/approve", json={"channel": "email"}).status_code == 400
         assert cl.post(f"/api/messages/{draft['id']}/approve", json={"channel": "max"}).status_code == 400
