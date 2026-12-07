@@ -112,3 +112,26 @@ def test_bulk_parse():
     assert [c.name for c in out] == ["ПакОпт", "Тара+", "8 900 123 45 67"]
     assert out[0].phone == "+7 (843) 111-22-33" and out[0].website == "pakopt.ru"
     assert out[1].email == "info@tara.ru" and out[1].telegram == "https://t.me/tara_opt"
+
+
+def test_website_mobile_for_max():
+    import httpx
+    from app.search import Candidate
+    from app.search.website import enrich, extract
+    info = extract('<a href="tel:+78432000000">офис</a><p>Отдел продаж: 8 (912) 345-67-89, ИНН 1655000000</p>',
+                   "https://pak.ru/")
+    assert info["phones"] == ["78432000000", "79123456789"]
+
+    pages = {"/": '<a href="/contacts">Контакты</a><a href="mailto:a@pak.ru">a</a>',
+             "/contacts": "<p>Менеджер: +7 999 111-22-33</p>"}
+
+    def handler(req):
+        return httpx.Response(200, html=pages.get(req.url.path, ""))
+
+    c = enrich(Candidate(name="ПакОпт", phone="+7 (843) 200-00-00", website="pak.ru"),
+               client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert c.phone == "+79991112233" and "Городской телефон: +7 (843) 200-00-00" in c.about
+    assert c.email == "a@pak.ru"
+    # без сайта — мобильный из дополнительных номеров карты
+    c = enrich(Candidate(name="X", phone="+7 843 1", extra_phones=["+7 917 000-00-00"]))
+    assert c.phone == "+79170000000"
