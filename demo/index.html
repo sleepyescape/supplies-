@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Снабженец — демо</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: отчёт о стадии для заказчика, спокойный и точный
+   IDEA сам продукт: телефон с живым приложением + путь агента как линия станций
+   PICTURE телефон с работающим демо (кликабельный), под ним станции пути со статусами
+   COLOUR фирменный синий #2563eb полосой, белый, чернила #0f172a; готово #15803d, подключить #b45309
+   TYPE Golos Text 700 + Golos Text
+   LAYOUT ноутбук: синяя полоса — слева заголовок, стадия и станции, справа телефон; телефон: заголовок, телефон, станции */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1220);--ink:light-dark(#0f172a,#e8ecf5);--mut:light-dark(#526077,#9aa6bd);--line:light-dark(#e2e8f0,#232b3d);--soft:light-dark(#f1f5fe,#141b2e);--blue:#2563eb;--ok:light-dark(#15803d,#4ade80);--okbg:light-dark(#e7f6ec,#11261a);--wait:light-dark(#b45309,#fbbf24);--waitbg:light-dark(#fdf3e3,#2a210f);--next:light-dark(#64748b,#94a3b8);--nextbg:light-dark(#f1f5f9,#1a2133)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Golos Text",system-ui,-apple-system,sans-serif;overflow-x:clip}
+h1{font-size:clamp(34px,4.4vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0 0 14px;text-wrap:balance}
+h2{font-size:26px;line-height:1.15;letter-spacing:-.01em;margin:0 0 14px;text-wrap:balance}
+p{margin:0 0 10px}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--blue);color:#fff}
+.top .wrap{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:clamp(24px,4vw,56px);align-items:start}
+.lead{font-size:18px;max-width:34em;color:#e6edff}
+.stage{display:inline-flex;gap:8px;align-items:center;background:#fff;color:#1e3a8a;font-weight:600;border-radius:99px;padding:6px 14px;font-size:14px;margin-bottom:18px}
+.stage i{width:9px;height:9px;border-radius:50%;background:#f59e0b}
+.route{list-style:none;margin:26px 0 0;padding:0;position:relative}
+.route::before{content:"";position:absolute;left:15px;top:14px;bottom:14px;width:3px;background:rgba(255,255,255,.35);border-radius:2px}
+.route li{position:relative;padding:0 0 18px 48px}
+.route li:last-child{padding-bottom:0}
+.route .st{position:absolute;left:0;top:0;width:33px;height:33px;border-radius:50%;background:#fff;color:var(--blue);display:grid;place-items:center;font-weight:700;font-size:15px;box-shadow:0 0 0 4px var(--blue)}
+.route b{display:block;font-size:17px}
+.route span{color:#dbe5ff;font-size:15px}
+.tag{display:inline-block;font-size:13px;font-weight:600;border-radius:99px;padding:1px 9px;margin-left:6px;vertical-align:2px;white-space:nowrap}
+.tag.ok{background:#dcfce7;color:#166534}.tag.wait{background:#fef3c7;color:#92400e}
+.phonecol{display:flex;flex-direction:column;align-items:center;gap:12px}
+.phone{width:min(375px,100%);aspect-ratio:375/760;background:#0b0f1a;border-radius:46px;padding:11px;box-shadow:0 24px 60px rgba(8,20,60,.45),inset 0 0 0 2px #2b3245}
+.phone iframe{width:100%;height:100%;border:0;border-radius:36px;background:#f4f5f7;display:block}
+.replay{font:600 15px "Golos Text",sans-serif;background:#fff;color:var(--blue);border:0;border-radius:12px;padding:11px 18px;min-height:44px;cursor:pointer}
+.replay:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.hint{font-size:14px;color:#dbe5ff;text-align:center;max-width:340px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,56px)}
+.list{list-style:none;margin:0;padding:0}
+.list li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.list li:first-child{border-top:0}
+.list li::before{content:"";width:12px;height:12px;border-radius:50%;margin-top:6px;background:var(--ok)}
+.list.w li::before{background:var(--wait)}
+.list.n li::before{background:var(--next)}
+.list b{font-weight:600}
+.mut{color:var(--mut)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--mut);font-weight:600}
+td.n{white-space:nowrap;text-align:right}
+.soft{background:var(--soft)}
+.note{font-size:14px;color:var(--mut);margin-top:18px}
+footer{border-top:1px solid var(--line)}
+@media(max-width:900px){.top .wrap{grid-template-columns:minmax(0,1fr)}.phonecol{order:2}.route{order:3}}
+@media(max-width:700px){.grid2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mut);flex:none}.stack td.n{text-align:right}}
+</style>
+</head>
+<body>
+<section class="band top">
+  <div class="wrap">
+    <div>
+      <div class="stage"><i></i>Стадия: рабочий прототип, нужны ключи для запуска</div>
+      <h1>Снабженец: ИИ сам находит поставщиков и договаривается</h1>
+      <p class="lead">Приложение для телефона. Пользователь пишет, что ему нужно и где. ИИ находит компании на картах, пишет им первым в MAX или на почту, ведёт переписку и присылает сводку: кто ответил, какие условия, кому нужно ответить лично.</p>
+      <ol class="route">
+        <li><div class="st">1</div><b>Поиск компаний <span class="tag ok">готово</span></b><span>Яндекс Карты и 2ГИС, затем контакты с сайтов. ИИ отсеивает неподходящих.</span></li>
+        <li><div class="st">2</div><b>Первое сообщение <span class="tag ok">готово</span></b><span>В MAX с номера пользователя или на почту. Представляется так, как выбрал пользователь.</span></li>
+        <li><div class="st">3</div><b>Ответы и торг <span class="tag ok">готово</span></b><span>ИИ достаёт цену, партию и сроки, отвечает в рамках одного из 4 уровней самостоятельности.</span></li>
+        <li><div class="st">4</div><b>Сводка и уведомления <span class="tag ok">готово</span></b><span>Воронка, условия всех компаний, «нужен ваш ответ», уведомления через бота MAX.</span></li>
+        <li><div class="st">5</div><b>Запуск вживую <span class="tag wait">ждёт ключей</span></b><span>Сервер, GPT, карты, MAX. Список ниже.</span></li>
+      </ol>
+    </div>
+    <div class="phonecol">
+      <div class="phone"><iframe id="app" src="app.html" title="Демо приложения"></iframe></div>
+      <button class="replay" id="replay" type="button">↻ Включить заново</button>
+      <p class="hint">Это настоящий интерфейс на примерных данных. Откройте «ПакПром» в «Нужен ваш ответ» или создайте поиск через «＋».</p>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap grid2">
+    <div>
+      <h2>Что уже работает</h2>
+      <ul class="list">
+        <li><span><b>Два режима.</b> «Ищу поставщиков» (пользователь закупает) и «Ищу покупателей» (пользователь сам поставщик).</span></li>
+        <li><span><b>4 уровня самостоятельности ИИ:</b> помощник, разведчик, переговорщик, агент. Меняются в любой момент.</span></li>
+        <li><span><b>Как представляться</b> выбирает пользователь: ИИ-помощник, помощник, от имени сотрудника или свой текст.</span></li>
+        <li><span><b>MAX.</b> ИИ пишет первым с номера пользователя через сервис GREEN-API, получает ответы и отвечает. Если у номера нет MAX, пишет на почту.</span></li>
+        <li><span><b>Почта:</b> отправка и чтение ответов автоматически.</span></li>
+        <li><span><b>Правила в коде, а не только в инструкции ИИ.</b> После «нет» больше не пишет, договор и оплату решает человек, цена за пределом — к человеку, лимиты в день.</span></li>
+        <li><span><b>Расход на ИИ</b> виден в приложении, есть месячный потолок.</span></li>
+        <li><span><b>Приложение ставится на телефон</b> из Safari («На экран „Домой“»), без App Store.</span></li>
+      </ul>
+    </div>
+    <div>
+      <h2>Как проверено</h2>
+      <ul class="list">
+        <li><span><b>46 автотестов</b> проходят: поиск, сообщения, уровни, отказы, лимиты, MAX, почта, API.</span></li>
+        <li><span><b>Все экраны</b> открыты на эмуляции iPhone, ошибок нет.</span></li>
+      </ul>
+      <h2 style="margin-top:26px">Ещё не проверено вживую</h2>
+      <ul class="list w">
+        <li><span><b>Реальные ответы GPT</b> — тексты писем и разбор условий настроим на живых ответах.</span></li>
+        <li><span><b>Поиск по картам</b> — нужен ключ Яндекса или 2ГИС.</span></li>
+        <li><span><b>MAX через GREEN-API</b> — формат взят из их официальной библиотеки, нужен тестовый номер.</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="band soft">
+  <div class="wrap">
+    <h2>Что нужно для запуска</h2>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Что</th><th>Зачем</th><th>Где взять</th><th>В месяц, ₽</th></tr></thead>
+        <tbody>
+          <tr><td>Сервер в России + домен</td><td>Приложение и база; персональные данные хранятся в РФ</td><td>Yandex Cloud, Selectel, Timeweb</td><td class="n">500–1000</td></tr>
+          <tr><td>Ключ GPT</td><td>Письма, разбор ответов, переговоры</td><td>Посредник OpenAI с оплатой в рублях</td><td class="n">до 2500</td></tr>
+          <tr><td>Ключ карт</td><td>Поиск компаний</td><td>Яндекс «Поиск по организациям» или 2ГИС</td><td class="n">по тарифу</td></tr>
+          <tr><td>GREEN-API для MAX</td><td>ИИ пишет первым в MAX со своего номера</td><td>green-api.com, отдельный рабочий номер</td><td class="n">по тарифу</td></tr>
+          <tr><td>Бот MAX</td><td>Уведомления владельцу</td><td>business.max.ru → чат-боты</td><td class="n">0</td></tr>
+          <tr><td>Уведомление в Роскомнадзор</td><td>Оператор персональных данных (152-ФЗ)</td><td>pd.rkn.gov.ru</td><td class="n">0</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Ориентир: 3–5 тыс. ₽ в месяц. Тарифы карт и GREEN-API уточним при подключении.</p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap grid2">
+    <div>
+      <h2>Дальше</h2>
+      <ul class="list n">
+        <li><span>Подключить ключи и прогнать на 5–10 реальных поставщиках.</span></li>
+        <li><span>Настроить тексты писем по живым ответам.</span></li>
+        <li><span>Сравнение предложений таблицей и выгрузка в Excel.</span></li>
+        <li><span>Чтение прайсов из вложений (PDF, Excel).</span></li>
+      </ul>
+    </div>
+    <div>
+      <h2>Важно знать</h2>
+      <ul class="list w">
+        <li><span>Официальный бот MAX не может писать первым, поэтому ИИ пишет с номера пользователя. Чтобы номер не заблокировали: до 20 новых диалогов в день, пауза между ними, только в рабочее время.</span></li>
+        <li><span>В режиме «Ищу покупателей» первое сообщение может считаться рекламой: там до 10 писем в день и без напоминаний. Перед запуском — показать юристу.</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<footer class="band"><div class="wrap"><p class="mut" style="margin:0">Демо работает на примерных данных: компании и переписка выдуманы, ответы ИИ в демо имитируются.</p></div></footer>
+
+<script>
+{
+  let frame = document.getElementById("app");
+  document.getElementById("replay").addEventListener("click", () => {
+    const fresh = frame.cloneNode();
+    frame.replaceWith(fresh);
+    frame = fresh;
+  });
+}
+</script>
+</body>
+</html>
