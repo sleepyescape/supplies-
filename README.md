@@ -1,5 +1,7 @@
 ### [Скачать для Windows 10 и 11 x64 — ZIP, 46,8 МБ](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Snabzhenets-Windows-x64.zip)
 
+**[Пошаговая инструкция с картинками](./guide/README.md)** · [Скачать PDF](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/guide/Snabzhenets-Guide.pdf)
+
 [Инструкция со всеми шагами](https://github.com/sleepyescape/supplies-/blob/v1.0.0/START-WINDOWS.md) · [Android APK](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Snabzhenets.apk) · [Полный комплект с исходниками](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Snabzhenets.zip)
 
 1. **На Windows** распакуйте ZIP через «Извлечь всё» и откройте `Snabzhenets.exe`. Если панель не открылась, на этом же ноутбуке введите в браузере `http://127.0.0.1:18237/#/host`. Python и Docker не требуются. У EXE нет подписи издателя. Сверьте SHA-256, не отключайте защиту Windows.
