@@ -135,3 +135,46 @@ def test_website_mobile_for_max():
     # без сайта — мобильный из дополнительных номеров карты
     c = enrich(Candidate(name="X", phone="+7 843 1", extra_phones=["+7 917 000-00-00"]))
     assert c.phone == "+79170000000"
+
+
+def test_ai_search_uses_map_types(session, fake_llm):
+    from app import agent
+    from app.search import Candidate
+    from tests.conftest import make_campaign, make_user
+    calls = []
+
+    class Map:
+        name = "overpass"
+
+        def search_tag(self, key, value, region, limit=20):
+            calls.append((key, value, region))
+            return [Candidate(name=f"Кофейня {value}", phone="+7 900 111 22 33")]
+
+        def search(self, query, region, limit=20):
+            calls.append(("q", query))
+            return []
+
+    fake_llm.responses["search_queries"] = {"queries": ["кофейня", "кафе"],
+                                            "osm_tags": ["amenity=cafe", "shop=bakery", "bad tag", "x=y"]}
+    fake_llm.responses["score"] = {"items": []}
+    c = make_campaign(session, make_user(session))
+    agent.run_search(session, c, fake_llm, [Map()])
+    assert ("amenity", "cafe", c.region) in calls and ("shop", "bakery", c.region) in calls
+    assert len([x for x in calls if x[0] == "q"]) == 2  # Overpass: только две фразы
+    assert "OpenStreetMap (Overpass) — 2" in c.search_note
+    assert agent.osm_tags(["amenity=cafe", "amenity=cafe", "shop=bakery; drop", 5]) == [("amenity", "cafe")]
+
+
+def test_empty_search_says_what_to_try(session, fake_llm):
+    from app import agent
+    from tests.conftest import make_campaign, make_user
+
+    class Empty:
+        name = "osm"
+
+        def search(self, *a, **k):
+            return []
+
+    c = make_campaign(session, make_user(session))
+    agent.run_search(session, c, fake_llm, [Empty()])
+    assert c.search_note.startswith("Ничего не нашлось") and "OpenStreetMap — 0" in c.search_note

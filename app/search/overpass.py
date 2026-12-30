@@ -57,6 +57,17 @@ class OverpassProvider(SearchProvider):
         self.url = url
         self.client = client or httpx.Client(timeout=40, headers={"User-Agent": USER_AGENT})
 
+    def search_tag(self, key: str, value: str, region: str, limit: int = 20) -> list[Candidate]:
+        """All named places of one OpenStreetMap type inside the region."""
+        if not region.strip():
+            return []
+        resp = self.client.get(self.url, params={"data": build_query([], region, min(limit, 40), (key, value))})
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("remark") and not data.get("elements"):
+            raise ValueError("Overpass could not complete the query")
+        return parse(data, region)
+
     def search(self, query: str, region: str, limit: int = 20) -> list[Candidate]:
         words = stems(query, region)
         tag = category(query)

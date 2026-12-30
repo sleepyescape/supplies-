@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -166,6 +167,21 @@ def _finish_contacts(s, campaign: Campaign, count: int, good: int, errors: list[
     return good
 
 
+SOURCE_NAMES = {"osm": "OpenStreetMap", "overpass": "OpenStreetMap (Overpass)", "dadata": "DaData",
+                "yandex": "Яндекс", "2gis": "2ГИС"}
+OSM_KEYS = {"shop", "amenity", "craft", "office", "industrial", "tourism"}
+
+
+def osm_tags(raw) -> list[tuple[str, str]]:
+    """key=value pairs from the model, checked: they go into a map query."""
+    out: list[tuple[str, str]] = []
+    for item in raw if isinstance(raw, list) else []:
+        m = re.fullmatch(r"\s*([a-z]+)\s*=\s*([a-z0-9_]{2,40})\s*", item) if isinstance(item, str) else None
+        if m and m.group(1) in OSM_KEYS and (m.group(1), m.group(2)) not in out:
+            out.append((m.group(1), m.group(2)))
+    return out[:4]
+
+
 def _progress(s, campaign: Campaign, basic: bool, text: str) -> None:
     """Shows what the search is doing, so a long search doesn't look stuck. The status stays "searching"."""
     if basic:
@@ -199,19 +215,33 @@ def run_search(s, campaign: Campaign, llm: LLM | None, providers: list[SearchPro
         if llm is None:
             raise LLMError("Для этого поиска нужен ИИ.")
         brief = prompts.campaign_brief(campaign, user)
-        queries = llm.json("search_queries", prompts.search_queries(campaign.mode), brief, fast=True).get("queries") or []
+        plan = llm.json("search_queries", prompts.search_queries(campaign.mode), brief, fast=True)
+        queries = plan.get("queries") or []
         queries = [q for q in queries if isinstance(q, str) and q.strip()][:6] or [campaign.product]
+        tags = osm_tags(plan.get("osm_tags"))
     campaign.search_queries = queries
+    if basic:
+        tags = []
 
     existing = {_dedup_key(Candidate(name=x.name, website=x.website, phone=x.phone)) for x in campaign.suppliers}
     found: dict[str, Candidate] = {}
     errors: list[str] = []
     _progress(s, campaign, basic, "Ищу компании на картах и в реестрах…")
+    counts: dict[str, int] = {}
     for provider in providers:
-        # Overpass answers slowly (up to 25 s a request): two phrases are enough for it.
-        for q in (queries[:2] if provider.name == "overpass" else queries):
+        # A map type (amenity=cafe) finds every such place in the city; free maps find almost nothing
+        # by a product phrase. Overpass answers slowly (up to 25 s a request): two phrases are enough.
+        jobs: list[Callable[[], list[Candidate]]] = []
+        if hasattr(provider, "search_tag"):
+            jobs += [lambda p=provider, t=t: p.search_tag(t[0], t[1], campaign.region, limit=40) for t in tags]
+        jobs += [lambda p=provider, q=q: p.search(q, campaign.region, limit=20)
+                 for q in (queries[:2] if provider.name == "overpass" else queries)]
+        label = SOURCE_NAMES.get(provider.name, provider.name)
+        counts.setdefault(label, 0)
+        for job in jobs:
             try:
-                for c in provider.search(q, campaign.region, limit=20):
+                for c in job():
+                    counts[label] += 1
                     key = _dedup_key(c)
                     if key in existing:
                         continue
@@ -223,9 +253,7 @@ def run_search(s, campaign: Campaign, llm: LLM | None, providers: list[SearchPro
                     else:
                         found.setdefault(key, c)
             except Exception:  # Keep transport errors, URLs and credentials out of the results.
-                name = {"osm": "OpenStreetMap", "overpass": "OpenStreetMap (Overpass)",
-                        "dadata": "DaData"}.get(provider.name, provider.name)
-                errors.append(f"Источник {name} не ответил. Повторите поиск позже.")
+                errors.append(f"Источник {label} не ответил. Повторите поиск позже.")
         if len(found) >= settings.max_suppliers_per_campaign:
             break
     candidates = list(found.values())[: settings.max_suppliers_per_campaign]
@@ -286,7 +314,11 @@ def run_search(s, campaign: Campaign, llm: LLM | None, providers: list[SearchPro
     if basic:
         return _finish_contacts(s, campaign, len(candidates), good, errors)
     campaign.status = "active"
-    campaign.search_note = "; ".join(errors)[:2000]
+    summary = "Нашли: " + ", ".join(f"{k} — {v}" for k, v in counts.items()) + "."
+    if not candidates:
+        summary = ("Ничего не нашлось. " + summary + " Попробуйте короче описать товар или покупателей "
+                   "(например, «кофейни»), проверьте город, или добавьте компании кнопкой «Вставить списком».")
+    campaign.search_note = "; ".join(dict.fromkeys(errors + [summary]))[:2000]
     who = prompts.MODES[campaign.mode]["counterparties"]
     add_event(s, user.id, "found",
               f"«{campaign.product}»: найдено {len(candidates)}, подходят {good} ({who})", campaign.id)
