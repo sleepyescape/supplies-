@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 import logging
 from typing import Any, Protocol
 
@@ -51,6 +52,17 @@ def provider_error(exc: Exception, model: str) -> ProviderError:
             cause = getattr(cause, "__cause__", None)
         return ProviderError("Нет соединения с сервисом ИИ. Проверьте интернет и доступность API.")
     return ProviderError("Не удалось выполнить запрос к модели. Проверьте подключение и баланс.")
+
+
+def reasoning_effort(model: str, effort: str) -> str:
+    """Effort for reasoning models only. Gateways prefix ids ("openai/gpt-5.4-mini"), so look at the base
+    name. "minimal" exists only in the first gpt-5 family; later gpt-5.x models get "low"."""
+    base = model.rsplit("/", 1)[-1].lower()
+    if not effort or not (base.startswith("gpt-5") or re.match(r"o\d", base)):
+        return ""
+    if effort == "minimal" and re.match(r"gpt-5\.\d", base):
+        return "low"
+    return effort
 
 
 class BudgetExceeded(LLMError):
@@ -109,14 +121,21 @@ class OpenAILLM:
         }
         # ProxyAPI reserves the cost of the maximum output before forwarding a request.
         if settings.openai_base_url.rstrip("/") == "https://api.proxyapi.ru/v1" and model.startswith("openai/gpt-5"):
-            params["max_completion_tokens"] = {"test": 512, "search_queries": 1024, "score": 4096}.get(purpose, 2048)
-        effort = settings.llm_reasoning_effort
-        if effort and (model.startswith("gpt-5") or model.startswith("o")):
+            params["max_completion_tokens"] = {"test": 1024, "search_queries": 2048, "score": 4096}.get(purpose, 3072)
+        effort = reasoning_effort(model, settings.llm_reasoning_effort)
+        if effort:
             params["reasoning_effort"] = effort
         try:
             resp = self.client.chat.completions.create(**params)
         except Exception as exc:  # сеть, ключ, лимиты провайдера
-            raise provider_error(exc, model) from exc
+            if getattr(exc, "status_code", None) != 400 or "reasoning_effort" not in params:
+                raise provider_error(exc, model) from exc
+            # Some models or gateways reject the effort value: retry once with the model's default.
+            params.pop("reasoning_effort")
+            try:
+                resp = self.client.chat.completions.create(**params)
+            except Exception as exc2:
+                raise provider_error(exc2, model) from exc2
 
         if not getattr(resp, "choices", None):
             raise ProviderError(f"{model} вернула пустой ответ. Повторите позже.")

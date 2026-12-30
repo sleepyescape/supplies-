@@ -188,5 +188,40 @@ def test_proxy_error_is_actionable_without_exposing_provider_response(code, mean
         assert str(code) in c.search_note and meaning in c.search_note
         assert "private-response" not in c.search_note
         assert "unused-placeholder" not in c.search_note
-        assert requests[0]["max_completion_tokens"] == 1024
+        assert requests[0]["max_completion_tokens"] == 2048
         assert requests[0]["model"] == "openai/gpt-5.4-nano"
+
+
+def test_reasoning_effort_for_gateway_models():
+    from app.llm import reasoning_effort
+    assert reasoning_effort("openai/gpt-5.4-mini", "minimal") == "low"
+    assert reasoning_effort("gpt-5-mini", "minimal") == "minimal"
+    assert reasoning_effort("openai/gpt-4.1-mini", "minimal") == ""  # не рассуждающая модель
+    assert reasoning_effort("o4-mini", "low") == "low"
+    assert reasoning_effort("gpt-5-mini", "") == ""
+
+
+def test_rejected_effort_is_retried_without_it(monkeypatch, session):
+    import json
+    from app import llm
+    from openai import OpenAI
+    monkeypatch.setattr(settings, "openai_base_url", "https://api.proxyapi.ru/v1")
+    monkeypatch.setattr(settings, "llm_model_fast", "openai/gpt-5.4-nano")
+    monkeypatch.setattr(settings, "llm_reasoning_effort", "minimal")
+    requests = []
+
+    def answer(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if "reasoning_effort" in body:
+            return httpx.Response(400, json={"error": {"message": "unsupported value"}})
+        return httpx.Response(200, json={"id": "x", "object": "chat.completion", "created": 0, "model": body["model"],
+                                         "choices": [{"index": 0, "finish_reason": "stop",
+                                                      "message": {"role": "assistant", "content": '{"queries": ["кофейни"]}'}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        obj = llm.OpenAILLM.__new__(llm.OpenAILLM)
+        obj.client = OpenAI(api_key="unused-placeholder", base_url=settings.openai_base_url,
+                            http_client=client, max_retries=0)
+        assert obj.json("search_queries", "s", "u", fast=True) == {"queries": ["кофейни"]}
+    assert requests[0]["reasoning_effort"] == "low" and "reasoning_effort" not in requests[1]
