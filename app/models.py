@@ -191,3 +191,12 @@ class LlmUsage(Base):
     tokens_out: Mapped[int] = mapped_column(Integer, default=0)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class DesktopKeys(Base):
+    """Отдельная таблица для единственного аккаунта на ноутбуке."""
+    __tablename__ = "desktop_keys"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    proxy: Mapped[str] = mapped_column(Text, default="")
+    dadata: Mapped[str] = mapped_column(Text, default="")
+    budget: Mapped[int] = mapped_column(Integer, default=300)

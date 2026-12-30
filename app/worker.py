@@ -41,7 +41,16 @@ def _tick() -> None:
         llm = get_llm()
         try:
             for c in s.scalars(select(Campaign).where(Campaign.status == "searching")).all():
-                agent.run_search(s, c, llm, configured_providers(), enrich)
+                try:
+                    agent.run_search(s, c, llm, configured_providers(), enrich)
+                except BudgetExceeded:
+                    raise
+                except LLMError:
+                    s.rollback()
+                    c.status = "paused"
+                    c.search_note = "Не удалось получить ответ ИИ. Проверьте подключение и баланс. Нажмите «Искать ещё», чтобы повторить."
+                    agent.add_event(s, c.user_id, "error", c.search_note, c.id)
+                    s.commit()
             for c in s.scalars(select(Campaign).where(Campaign.status == "active")).all():
                 agent.outreach(s, c, llm)
                 agent.followups(s, c, llm)

@@ -62,6 +62,8 @@ def db():
 def current_user(request: Request, s=Depends(db)) -> User:
     uid = request.session.get("uid")
     user = s.get(User, uid) if uid else None
+    if user and getattr(app.state, "desktop", False) and request.session.get("account") != user.created_at.isoformat():
+        user = None
     if not user:
         raise HTTPException(401, "Нужно войти")
     return user
@@ -93,6 +95,8 @@ class LoginIn(BaseModel):
 
 @app.post("/api/register")
 def register(data: RegisterIn, request: Request, s=Depends(db)):
+    if getattr(app.state, "desktop", False) and len(data.password) < 10:
+        raise HTTPException(400, "Выберите пароль длиной от 10 символов")
     if not data.consent:
         raise HTTPException(400, "Нужно согласиться с правилами использования")
     email = data.email.strip().lower()
@@ -105,6 +109,8 @@ def register(data: RegisterIn, request: Request, s=Depends(db)):
     s.add(user)
     s.commit()
     request.session["uid"] = user.id
+    if getattr(app.state, "desktop", False):
+        request.session["account"] = user.created_at.isoformat()
     return me_out(user)
 
 
@@ -114,6 +120,8 @@ def login(data: LoginIn, request: Request, s=Depends(db)):
     if not user or not verify_password(data.password, user.password_hash):
         raise HTTPException(400, "Неверная почта или пароль")
     request.session["uid"] = user.id
+    if getattr(app.state, "desktop", False):
+        request.session["account"] = user.created_at.isoformat()
     return me_out(user)
 
 
@@ -206,6 +214,13 @@ def preview_persona(data: PersonaIn, user: User = Depends(current_user)):
 
 @app.put("/api/me")
 def update_me(data: ProfileIn, user: User = Depends(current_user), s=Depends(db)):
+    if getattr(app.state, "desktop", False):
+        if any((data.smtp_host, data.imap_host, data.mail_password, data.mail_login, data.preferred_channel == "email")):
+            raise HTTPException(400, "На этом ноутбуке почта отключена")
+        if data.max_gw_host and data.max_gw_host.rstrip("/") != "https://api.green-api.com/v3":
+            raise HTTPException(400, "Разрешён только адрес GREEN-API")
+        if data.max_gw_instance and not (data.max_gw_instance.isascii() and data.max_gw_instance.isdigit()):
+            raise HTTPException(400, "ID инстанса должен состоять из цифр")
     for field in ("company_name", "contact_name", "contact_phone", "daily_limit", "smtp_host", "smtp_port",
                   "imap_host", "imap_port", "mail_login"):
         value = getattr(data, field)
@@ -271,7 +286,9 @@ def notify_link(user: User = Depends(current_user), s=Depends(db)):
 def delete_me(request: Request, user: User = Depends(current_user), s=Depends(db)):
     """Удаление аккаунта и всех данных (в т. ч. найденных контактов)."""
     s.query(Event).filter(Event.user_id == user.id).delete()
-    from .models import Blocklist
+    from .models import Blocklist, DesktopKeys
+
+    s.query(DesktopKeys).filter_by(user_id=user.id).delete()
 
     s.query(Blocklist).filter(Blocklist.user_id == user.id).delete()
     s.delete(user)
@@ -281,8 +298,11 @@ def delete_me(request: Request, user: User = Depends(current_user), s=Depends(db
 
 
 @app.get("/api/meta")
-def meta():
+def meta(request: Request):
+    desktop = getattr(app.state, "desktop", False)
     return {
+        "desktop": desktop,
+        "local": desktop and request.headers.get("host", "").startswith("127.0.0.1:"),
         "modes": prompts.MODES,
         "autonomy": {k: {"name": v["name"], "short": v["short"]} for k, v in prompts.AUTONOMY_LEVELS.items()},
         "statuses": SUPPLIER_STATUSES,
@@ -348,7 +368,7 @@ class CampaignIn(BaseModel):
     target_price: float | None = None
     limit_price: float | None = None
     price_unit: str = "₽ за шт."
-    autonomy: int = Field(default=1, ge=0, le=3)
+    autonomy: int = Field(default=0, ge=0, le=3)
 
 
 class CampaignPatch(BaseModel):
@@ -382,6 +402,8 @@ def own_campaign(cid: int, user: User, s) -> Campaign:
 
 @app.post("/api/campaigns")
 def create_campaign(data: CampaignIn, bg: BackgroundTasks, user: User = Depends(current_user), s=Depends(db)):
+    if getattr(app.state, "desktop", False) and not llm_configured():
+        raise HTTPException(400, "Сначала добавьте ключ ProxyAPI в разделе «Подключения».")
     if data.mode not in prompts.MODES:
         raise HTTPException(400, "Неверный режим")
     c = Campaign(user_id=user.id, mode=data.mode, product=data.product.strip(), region=data.region.strip(),
@@ -662,6 +684,16 @@ def service_worker():
 
 @app.get("/privacy")
 def privacy():
+    if getattr(app.state, "desktop", False):
+        from fastapi.responses import HTMLResponse
+        from html import escape
+        path = Path("data/operator.txt")
+        info = path.read_text(encoding="utf-8") if path.exists() else ""
+        html = (STATIC / "privacy.html").read_text(encoding="utf-8")
+        if info:
+            html = html.replace("[Название, ИНН, адрес, почта для обращений по персональным данным — заполнить перед запуском]", escape(info))
+            html = html.replace("Шаблон. Перед запуском владелец сервиса указывает свои реквизиты и сверяет текст с юристом.", "Условия частного доступа с ноутбука.")
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
     return FileResponse(STATIC / "privacy.html")
 
 

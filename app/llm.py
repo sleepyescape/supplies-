@@ -43,6 +43,11 @@ def month_spent_rub(session=None) -> float:
 
 
 def _price(model: str) -> tuple[float, float]:
+    # ProxyAPI указывает цены в рублях за миллион токенов. Кэш считаем как обычный ввод.
+    proxy = {"openai/gpt-5.4-mini": (230, 1370), "openai/gpt-5.4-nano": (61, 380)}
+    if model in proxy and settings.openai_base_url.rstrip("/") == "https://api.proxyapi.ru/v1":
+        incoming, outgoing = proxy[model]
+        return incoming / settings.usd_rub, outgoing / settings.usd_rub
     for name, price in MODEL_PRICES_USD.items():
         if model == name or model.startswith(name + "-"):
             return price
@@ -77,7 +82,7 @@ class OpenAILLM:
         try:
             resp = self.client.chat.completions.create(**params)
         except Exception as exc:  # сеть, ключ, лимиты провайдера
-            raise LLMError(f"Ошибка ИИ: {exc}") from exc
+            raise LLMError("Сервис ИИ недоступен. Проверьте ключ, модель и баланс.") from exc
 
         usage = resp.usage
         if usage:
@@ -90,9 +95,12 @@ class OpenAILLM:
 
         text = resp.choices[0].message.content or "{}"
         try:
-            return json.loads(text)
+            result = json.loads(text)
+            if not isinstance(result, dict):
+                raise LLMError("ИИ вернул неожиданный формат данных.")
+            return result
         except json.JSONDecodeError as exc:
-            raise LLMError(f"ИИ вернул не JSON: {text[:200]}") from exc
+            raise LLMError("ИИ вернул ответ в неверном формате.") from exc
 
 
 _llm: LLM | None = None

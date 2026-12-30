@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import ipaddress
+import socket
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -96,14 +98,50 @@ def pick_mobile(candidate: Candidate, phones: list[str]) -> Candidate:
     return candidate
 
 
+def public_website(url: httpx.URL, *, resolve: bool) -> bool:
+    """Do not follow directory listings, map links or redirects to local services."""
+    host = url.host.lower().rstrip(".")
+    if url.scheme not in ("http", "https") or url.port not in (None, 80, 443) or url.userinfo:
+        return False
+    if not host or "." not in host or host.endswith((".local", ".localhost", ".internal")):
+        return False
+    if any(label in {"yandex", "яндекс", "ya", "yandexmaps", "2gis", "2гис", "avito", "авито"}
+           for label in host.split(".")):
+        return False
+    try:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            if not resolve:
+                return True
+            records = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            return bool(records) and all(ipaddress.ip_address(x[4][0]).is_global for x in records)
+        return ip.is_global
+    except (ValueError, OSError, UnicodeError):
+        return False
+
+
+def fetch_public(client, url, *, resolve):
+    for _ in range(5):
+        dest = httpx.URL(url)
+        if not public_website(dest, resolve=resolve):
+            raise httpx.RequestError("Недопустимый адрес сайта")
+        result = client.get(dest, follow_redirects=False)
+        if not result.has_redirect_location:
+            return result
+        url = dest.join(result.headers["location"])
+    raise httpx.RequestError("Слишком много перенаправлений")
+
+
 def enrich(candidate: Candidate, client: httpx.Client | None = None) -> Candidate:
     """Дополняет кандидата мобильным, почтой, мессенджерами и описанием с его сайта. Ошибки сайта не страшны."""
     url = normalize_url(candidate.website)
     if not url:
         return pick_mobile(candidate, [])
-    client = client or httpx.Client(timeout=15, follow_redirects=True, headers={"User-Agent": USER_AGENT})
+    owned = client is None
+    client = client or httpx.Client(timeout=15, headers={"User-Agent": USER_AGENT})
     try:
-        resp = client.get(url)
+        resp = fetch_public(client, url, resolve=owned)
         if resp.status_code >= 400 or "html" not in resp.headers.get("content-type", "html"):
             return pick_mobile(candidate, [])
         info = extract(resp.text, str(resp.url))
@@ -115,8 +153,8 @@ def enrich(candidate: Candidate, client: httpx.Client | None = None) -> Candidat
         if need_more():
             for link in info["contact_links"]:
                 try:
-                    sub = client.get(link)
-                except httpx.HTTPError:
+                    sub = fetch_public(client, link, resolve=owned)
+                except (httpx.HTTPError, httpx.InvalidURL, ValueError):
                     continue
                 if sub.status_code < 400:
                     more = extract(sub.text, str(sub.url))
@@ -126,8 +164,12 @@ def enrich(candidate: Candidate, client: httpx.Client | None = None) -> Candidat
                     info["whatsapp"] = info["whatsapp"] or more["whatsapp"]
                     if not need_more():
                         break
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
         return pick_mobile(candidate, [])
+
+    finally:
+        if owned:
+            client.close()
 
     candidate.email = candidate.email or (info["emails"][0] if info["emails"] else "")
     candidate.telegram = candidate.telegram or info["telegram"]

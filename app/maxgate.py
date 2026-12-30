@@ -45,13 +45,13 @@ class MaxGateway:
         try:
             resp = self.client.request(http, self._url(method) + suffix, json=json)
         except httpx.HTTPError as exc:
-            raise ChannelError(f"MAX-шлюз недоступен: {exc}") from exc
+            raise ChannelError("MAX-шлюз недоступен") from exc
         if resp.status_code == 401 or resp.status_code == 403:
             raise ChannelError("MAX-шлюз: неверный ID инстанса или токен")
         if resp.status_code == 466:
             raise ChannelError("MAX-шлюз: исчерпан лимит тарифа GREEN-API")
         if resp.status_code >= 400:
-            raise ChannelError(f"MAX-шлюз: ошибка {resp.status_code} {resp.text[:200]}")
+            raise ChannelError(f"MAX-шлюз: ошибка {resp.status_code}")
         if not resp.content or resp.text.strip() == "null":
             return None
         return resp.json()
