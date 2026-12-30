@@ -1,10 +1,10 @@
-**Версия 1.1.1** — поиск без ИИ и исправление паузы поиска с ИИ через ProxyAPI. Обновляется поверх 1.0 и 1.1, данные сохраняются: [что делать при обновлении](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.1/Windows.txt).
+**Версия 1.1.2** — подключение к ИИ при антивирусе с проверкой HTTPS, поиск больше не зависает молча. Обновляется поверх 1.0 и 1.1.x, данные сохраняются: [что делать при обновлении](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.2/Windows.txt).
 
-### [Скачать для Windows 10 и 11 x64 — ZIP, 46,7 МБ](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.1/Snabzhenets-Windows-x64.zip)
+### [Скачать для Windows 10 и 11 x64 — ZIP, 46,7 МБ](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.2/Snabzhenets-Windows-x64.zip)
 
 **[Пошаговая инструкция с картинками](./guide/README.md)** · [Скачать PDF](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/guide/Snabzhenets-Guide.pdf)
 
-[Инструкция со всеми шагами](https://github.com/sleepyescape/supplies-/blob/claude/supplier-search-automation-epzdqf/START-WINDOWS.md) · [Android APK](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.1/Snabzhenets.apk) · [Полный комплект с исходниками](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Snabzhenets.zip)
+[Инструкция со всеми шагами](https://github.com/sleepyescape/supplies-/blob/claude/supplier-search-automation-epzdqf/START-WINDOWS.md) · [Android APK](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.2/Snabzhenets.apk) · [Полный комплект с исходниками](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Snabzhenets.zip)
 
 1. **На Windows** распакуйте ZIP через «Извлечь всё» и откройте `Snabzhenets.exe`. Если панель не открылась, на этом же ноутбуке введите в браузере `http://127.0.0.1:18237/#/host`. Python и Docker не требуются. У EXE нет подписи издателя. Сверьте SHA-256, не отключайте защиту Windows.
 2. **Для работы на ноутбуке** выберите «Открыть на ноутбуке». **Для телефона** нажмите «Создать ссылку» → «Скопировать приглашение». Передайте ссылку лично получателю. Оставьте ноутбук включённым и подключённым к интернету.
@@ -18,8 +18,8 @@
 
 ## Отдельные файлы
 
-[Программа Windows без архива](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.1/Snabzhenets.exe) · [Инструкция для ноутбука](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.1/Windows.txt) · [Инструкция для телефона](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.1/Phone.txt) · [Полная инструкция TXT](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.1/Start.txt)
+[Программа Windows без архива](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.2/Snabzhenets.exe) · [Инструкция для ноутбука](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.2/Windows.txt) · [Инструкция для телефона](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.2/Phone.txt) · [Полная инструкция TXT](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.2/Start.txt)
 
-[Исходники](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.1/Sources.zip) · [Контрольные суммы SHA-256](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.1/SHA256SUMS.txt) · [Снимок на телефоне](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Phone.png) · [Снимок на компьютере](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Desktop.png) · [Папка со всеми файлами](https://github.com/sleepyescape/supplies-/tree/downloads/v1.1.1)
+[Исходники](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.2/Sources.zip) · [Контрольные суммы SHA-256](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.2/SHA256SUMS.txt) · [Снимок на телефоне](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Phone.png) · [Снимок на компьютере](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Desktop.png) · [Папка со всеми файлами](https://github.com/sleepyescape/supplies-/tree/downloads/v1.1.2)
 
-SHA-256 архива Windows — `12dd0b9c0c04bcb1750fca5f37d150841206eada35593930c08099540a7ad13d`.
+SHA-256 архива Windows — `d75622e55b3ce5f08fb2db94da63b0063d12a26670d62e4564f9f6539d48c3ad`.
