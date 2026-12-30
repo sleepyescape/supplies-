@@ -480,6 +480,8 @@ let filter = "all", pollSearch;
 async function viewCampaign(id) {
   const c = await api(`/api/campaigns/${id}`);
   if (location.hash!=="#/c/"+id) return;
+  // While the search runs, refresh by itself so its progress and result show without reloading.
+  if (c.status === "searching") setTimeout(() => { if (location.hash === "#/c/" + id && !document.querySelector("form:not(.hidden) :focus")) viewCampaign(id); }, 5000);
   const tabs = [["all", "Все"], ["attention", "Ждут вас"], ["agreed", "Договорились"], ["talk", "В диалоге"], ["contacted", "Написали"], ["found", "Найдены"], ["other", "Прочие"]];
   const pick = (s) => filter === "all" ? !["rejected"].includes(s.status)
     : filter === "attention" ? s.needs_human

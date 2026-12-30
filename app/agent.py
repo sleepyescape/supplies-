@@ -166,6 +166,14 @@ def _finish_contacts(s, campaign: Campaign, count: int, good: int, errors: list[
     return good
 
 
+def _progress(s, campaign: Campaign, basic: bool, text: str) -> None:
+    """Shows what the search is doing, so a long search doesn't look stuck. The status stays "searching"."""
+    if basic:
+        return
+    campaign.search_note = text
+    s.commit()
+
+
 def run_search(s, campaign: Campaign, llm: LLM | None, providers: list[SearchProvider],
                enrich: Callable[[Candidate], Candidate] | None = None) -> int:
     """Ищет поставщиков, оценивает их и сохраняет. Возвращает число подходящих."""
@@ -181,6 +189,7 @@ def run_search(s, campaign: Campaign, llm: LLM | None, providers: list[SearchPro
         s.commit()
         return 0
 
+    _progress(s, campaign, basic, "Идёт поиск: составляю запросы…")
     if basic:
         # Without a model, search for the business itself, not the item it may buy.
         audience = campaign.audience.strip() if campaign.mode == "sell" else ""
@@ -197,8 +206,10 @@ def run_search(s, campaign: Campaign, llm: LLM | None, providers: list[SearchPro
     existing = {_dedup_key(Candidate(name=x.name, website=x.website, phone=x.phone)) for x in campaign.suppliers}
     found: dict[str, Candidate] = {}
     errors: list[str] = []
+    _progress(s, campaign, basic, "Ищу компании на картах и в реестрах…")
     for provider in providers:
-        for q in queries:
+        # Overpass answers slowly (up to 25 s a request): two phrases are enough for it.
+        for q in (queries[:2] if provider.name == "overpass" else queries):
             try:
                 for c in provider.search(q, campaign.region, limit=20):
                     key = _dedup_key(c)
@@ -219,7 +230,9 @@ def run_search(s, campaign: Campaign, llm: LLM | None, providers: list[SearchPro
             break
     candidates = list(found.values())[: settings.max_suppliers_per_campaign]
 
-    if enrich and basic and candidates:
+    if enrich and candidates:
+        _progress(s, campaign, basic, f"Проверяю сайты найденных компаний: {len(candidates)}…")
+
         def contacts(c):
             try:
                 return enrich(c)
@@ -228,10 +241,10 @@ def run_search(s, campaign: Campaign, llm: LLM | None, providers: list[SearchPro
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             candidates = list(pool.map(contacts, candidates))
-    elif enrich:
-        candidates = [enrich(c) for c in candidates]
 
     scores: dict[int, dict] = {}
+    if not basic and candidates:
+        _progress(s, campaign, basic, "ИИ оценивает найденные компании…")
     if not basic:
         for i in range(0, len(candidates), 15):
             batch = [

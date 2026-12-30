@@ -64,6 +64,15 @@ def _tick(contacts_only: bool = False) -> None:
                     c.search_note = reason + " Нажмите «Искать ещё» для повтора или создайте поиск без ИИ."
                     agent.add_event(s, c.user_id, "error", c.search_note, c.id)
                     s.commit()
+                except Exception:
+                    # Anything else must not leave the search "searching" forever without a word.
+                    s.rollback()
+                    log.exception("Ошибка поиска %s", c.id)
+                    c.status = "paused"
+                    c.search_note = ("Поиск не завершился из-за ошибки программы. Нажмите «Искать ещё» для повтора "
+                                     "или создайте поиск без ИИ.")
+                    agent.add_event(s, c.user_id, "error", c.search_note, c.id)
+                    s.commit()
             for c in s.scalars(select(Campaign).where(Campaign.status == "active", Campaign.contacts_only.is_(False))).all():
                 agent.outreach(s, c, llm)
                 agent.followups(s, c, llm)
