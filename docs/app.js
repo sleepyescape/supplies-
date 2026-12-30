@@ -162,11 +162,15 @@ async function viewHost() {
 async function viewKeys() {
   const state=await api("/api/keys");
   if (location.hash!=="#/keys") return;
-  const field=(k,title,help)=>`<div class="keyblock"><div class="row spread"><h3>${title}</h3><span class="badge ${state[k]?"ok":""}">${state[k]?"Сохранён":k==="proxy"?"Для поиска":"По желанию"}</span></div>
+  META.llm_configured=state.proxy; META.dadata_configured=state.dadata;
+  const field=(k,title,help)=>`<div class="keyblock"><div class="row spread"><h3>${title}</h3><span class="badge ${state[k]?"ok":""}">${state[k]?"Сохранён":k==="proxy"?"Для ИИ":"По желанию"}</span></div>
   <p class="small muted">${help}</p><label for="${k}">API-ключ</label>
   <input id="${k}" type="password" name="${k}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${state[k]?"Оставьте пустым, чтобы сохранить":"Вставьте ключ"}">
   ${state[k]?`<label class="row"><input type="checkbox" name="clear_${k}">Удалить сохранённый ключ</label>`:""}</div>`;
   layout(`<a class="back" href="#/settings">‹ Настройки</a><h1>Подключения</h1>
+   <section class="card basic-intro"><h3>Поиск без ИИ</h3>
+    <p>Находите компании и открытые контакты без ключа ProxyAPI. Для поиска по OpenStreetMap достаточно интернета.</p>
+    <a class="btn full" href="#/contacts">Искать без ИИ ${ico("next")}</a></section>
    <p class="muted">Ключи сохраняются в зашифрованном виде на ноутбуке. Владелец ноутбука контролирует данные. Не отправляйте ключи в чат.</p>
    <form id="keys" class="card">${field("proxy","ProxyAPI","GPT-5.4 nano подберёт компании, GPT-5.4 mini подготовит сообщения. Используйте отдельный ключ с лимитом у провайдера.")}
    <label>Месячный лимит ИИ, ₽</label><input name="budget" required type="number" min="1" max="2500" step="1" value="${state.budget}" inputmode="numeric">
@@ -177,7 +181,7 @@ async function viewKeys() {
    <p class="small muted">Проверка отправит два коротких платных запроса ИИ и один запрос в DaData, если она подключена. Сообщения компаниям не отправляются.</p>
    <div id="checkresult" aria-live="polite"></div></form>
    <div class="card"><h3>MAX через GREEN-API</h3><p class="muted small">Нужен только для переписки. ID и токен вводятся в настройках MAX. Можно подключить позже.</p><a class="btn secondary full" href="#/max">Настроить MAX</a></div>
-   <a class="btn full" href="${ME.persona.is_set?"#/":"#/persona"}">${ME.persona.is_set?"К сводке":"Далее · Как представляться"} ${ico("next")}</a>`, "settings");
+   ${state.proxy?`<a class="btn full" href="${ME.persona.is_set?"#/":"#/persona"}">${ME.persona.is_set?"К сводке":"Далее · Как представляться"} ${ico("next")}</a>`:""}`, "settings");
   const form=document.getElementById("keys"), check=document.getElementById("testkeys");
   bindForm(form, async d=>{
     d.budget=Number(d.budget);d.clear_proxy=!!d.clear_proxy;d.clear_dadata=!!d.clear_dadata;
@@ -258,12 +262,12 @@ async function viewHome() {
   const c = d.counts;
   const contacted = (c.contacted || 0) + (c.replied || 0) + (c.negotiating || 0) + (c.agreed || 0) + (c.declined || 0);
   const answered = (c.replied || 0) + (c.negotiating || 0) + (c.agreed || 0);
-  const found = contacted + (c.found || 0);
+  const found = contacted + (c.found || 0) + (c.no_contact || 0);
   const warns = [];
-  if (!META.llm_configured) warns.push(`<div class="alert bad">${META.desktop ? '<a href="#/keys">Добавьте ключ ProxyAPI</a>, чтобы запустить поиск.' : 'Настройте подключение к ИИ.'}</div>`);
-  if (!META.desktop && !ME.max_auto && ME.preferred_channel === "max") warns.push(`<div class="alert">MAX не подключён — ИИ готовит сообщения, но отправлять их в MAX придётся вам. <a href="#/settings">Подключить, чтобы ИИ писал сам</a></div>`);
-  if (!ME.mail_connected && ME.preferred_channel === "email") warns.push(`<div class="alert">Почта не подключена — ИИ готовит сообщения, но отправлять их придётся вручную. <a href="#/settings">Подключить</a></div>`);
-  if (!ME.persona.is_set) warns.push(`<div class="alert info">Выберите, как ИИ будет представляться собеседникам. <a href="#/persona">Настроить</a></div>`);
+  if (!META.llm_configured) warns.push(`<div class="alert info">Доступен поиск без ИИ. Для оценки компаний и переписки ${META.desktop?'<a href="#/keys">подключите ProxyAPI</a>':'подключите ИИ'}.</div>`);
+  if (META.llm_configured && !META.desktop && !ME.max_auto && ME.preferred_channel === "max") warns.push(`<div class="alert">MAX не подключён — ИИ готовит сообщения, но отправлять их в MAX придётся вам. <a href="#/settings">Подключить, чтобы ИИ писал сам</a></div>`);
+  if (META.llm_configured && !ME.mail_connected && ME.preferred_channel === "email") warns.push(`<div class="alert">Почта не подключена — ИИ готовит сообщения, но отправлять их придётся вручную. <a href="#/settings">Подключить</a></div>`);
+  if (META.llm_configured && !ME.persona.is_set) warns.push(`<div class="alert info">Выберите, как ИИ будет представляться собеседникам. <a href="#/persona">Настроить</a></div>`);
   if ((META.max_configured || META.telegram_configured) && !ME.max_connected && !ME.telegram_connected) warns.push(`<div class="alert info">Подключите уведомления в MAX${META.telegram_configured ? " или Telegram" : ""}. <a href="#/settings">Подключить</a></div>`);
 
   const metrics = [[found,"Найдено","search"],[contacted,"Написали","send"],[answered,"В диалоге","chat"],[c.agreed||0,"Договорились","done"]];
@@ -271,8 +275,8 @@ async function viewHome() {
     <div class="pagehead"><h1>Сводка</h1><a class="btn" href="#/new">${ico("plus")}Новый поиск</a></div>
     ${warns.join("")}
     <div class="stats">${metrics.map(([n,t,i])=>`<div class="stat"><i>${ico(i)}</i><div><span>${t}</span><b>${n}</b></div></div>`).join("")}</div>
-    ${!d.campaigns.length ? `<section class="blue start"><div><h2>С чего начать?</h2><p>Укажите товар и регион. В режиме «Помощник» вы сами подтверждаете каждое сообщение.</p>
-    <a class="btn" href="${META.llm_configured?"#/new":"#/keys"}">${META.llm_configured?"Начать поиск":"Подключить ИИ"} ${ico("next")}</a></div><div class="art"></div></section>`:""}
+    ${!d.campaigns.length ? `<section class="blue start"><div><h2>С чего начать?</h2><p>${META.llm_configured?"Укажите товар и регион. В режиме «Помощник» вы сами подтверждаете каждое сообщение.":"Введите название компании или вид бизнеса и город. Результаты появятся в таблице."}</p>
+    <a class="btn" href="#/new">${META.llm_configured?"Начать поиск":"Искать без ИИ"} ${ico("next")}</a></div><div class="art"></div></section>`:""}
     <div class="columns"><div>
     <h2>Нужен ваш ответ ${d.attention.length ? `<span class="badge warn">${d.attention.length}</span>` : ""}</h2>
     ${d.attention.length ? d.attention.map((s) => `
@@ -316,8 +320,8 @@ function campaignCard(c) {
   return `<div class="card link" data-go="#/c/${c.id}">
     <div class="row spread"><span class="badge">${modeName(c.mode)}</span><span class="badge ${st[1]}">${st[0]}</span></div>
     <h3 style="margin-top:8px">${esc(c.product)}</h3>
-    <div class="small muted">${esc(c.region)} · ${esc(META.autonomy[c.autonomy].name)}${c.attention ? ` · <span style="color:var(--warn)">ждут ответа: ${c.attention}</span>` : ""}</div>
-    ${funnel(c.counts)}
+    <div class="small muted">${esc(c.region)} · ${c.contacts_only?"Без ИИ":esc(META.autonomy[c.autonomy].name)}${c.attention ? ` · <span style="color:var(--warn)">ждут ответа: ${c.attention}</span>` : ""}</div>
+    ${c.contacts_only?`<p class="small">Компаний в таблице · ${Object.values(c.counts).reduce((a,b)=>a+b,0)}</p>`:funnel(c.counts)}
   </div>`;
 }
 
@@ -343,12 +347,56 @@ async function viewCampaigns() {
 }
 
 // ------------------------------------------------------------ новый поиск
+function viewContactsNew(previous = null) {
+  const mode = previous?.mode || (ME.role === "supplier" ? "sell" : "buy");
+  layout(`<div class="row spread"><h1>Новый поиск</h1><span class="badge accent">Без ИИ</span></div>
+    <p class="muted">Соберём контакты в таблицу без отправки сообщений.</p>
+    <form class="card newform" id="contacts-form">
+      <div class="choice two" id="mode">
+        <input type="hidden" name="mode" value="${mode}">
+        <div class="option ${mode==="buy"?"on":""}" data-value="buy"><b>Ищу поставщиков</b></div>
+        <div class="option ${mode==="sell"?"on":""}" data-value="sell"><b>Ищу покупателей</b></div>
+      </div>
+      <label id="query-label" for="query"></label>
+      <input id="query" name="product" required minlength="2" maxlength="160">
+      <p class="muted small" id="query-hint"></p>
+      <label for="region">Город или регион</label>
+      <input id="region" name="region" required minlength="2" maxlength="120" placeholder="Казань">
+      <p class="muted small">Одно название, например «Казань».</p>
+      <div class="divider"></div>
+      <h3>Источники</h3>
+      <p>OpenStreetMap${META.dadata_configured?" и DaData":""}</p>
+      <p class="small muted">Проверим и сайты компаний. Доступны только опубликованные контакты.</p>
+      <button class="full" type="submit">${ico("search")} Найти компании</button>
+    </form>
+    ${META.llm_configured?'<a class="btn secondary full" href="#/new">Новый поиск с ИИ</a>':META.desktop?'<a class="btn secondary full" href="#/keys">Настроить DaData или ИИ</a>':""}`, "new");
+  const hint = m => {
+    const sell = m === "sell";
+    document.getElementById("query-label").textContent = sell ? "Кто покупает ваш товар" : "Что или кого найти";
+    document.getElementById("query").placeholder = sell ? "Кофейни" : "Упаковка";
+    document.getElementById("query-hint").textContent = sell
+      ? "Например, для продажи выпечки введите «кофейни». Для рекламы нужно согласие."
+      : "Короткий запрос или название компании. Например, «упаковка» или «типография».";
+  };
+  if (previous) {
+    document.getElementById("region").value = previous.region;
+    document.getElementById("query").value = (mode === "sell" ? previous.audience : previous.product).slice(0,160);
+  }
+  hint(mode);
+  choice(document.getElementById("mode"),"mode",hint);
+  bindForm(document.getElementById("contacts-form"), async d=>{
+    const c=await api("/api/campaigns",{method:"POST",body:{...d,contacts_only:true,autonomy:0}});
+    go(`#/c/${c.id}`);
+  });
+}
+
 function viewNew() {
-  if (META.desktop && !META.llm_configured) {toast("Сначала подключите ProxyAPI");return go("#/keys");}
+  if (!META.llm_configured) return viewContactsNew();
   const defMode = ME.role === "supplier" ? "sell" : "buy";
   const levels = Object.entries(META.autonomy).map(([k, v]) => `
     <div class="option ${k === "0" ? "on" : ""}" data-value="${k}"><b>${k}. ${esc(v.name)}</b><span>${esc(v.short)}</span></div>`).join("");
   layout(`<h1>Новый поиск</h1>
+    ${META.desktop?'<a class="btn secondary full" href="#/contacts">Искать без ИИ</a>':""}
     <form id="f" class="card newform">
       <div class="choice two" id="mode">
         <input type="hidden" name="mode" value="${defMode}">
@@ -407,6 +455,27 @@ function viewNew() {
 }
 
 // ------------------------------------------------------------ поиск (кампания)
+function contactsTable(c) {
+  const priority = s => s.status === "declined" ? 3 : s.phone || s.email || s.whatsapp || s.telegram ? 0 : s.website ? 1 : 2;
+  const rows = [...c.suppliers].sort((a,b)=>priority(a)-priority(b)).map(s => {
+    const blocked = s.status === "declined";
+    const source = ({osm:"OpenStreetMap",dadata:"DaData",manual:"Вручную"})[s.source] || s.source;
+    const site = /^https?:\/\//i.test(s.website) ? s.website : "https://"+s.website;
+    const website = s.website && /^https?:\/\/[^\s/@]+(\/|$)/i.test(site)
+      ? `<a href="${esc(site)}" target="_blank" rel="noopener noreferrer">${esc(s.website)}</a>` : "";
+    const contacts = [s.phone, s.email, s.telegram, s.whatsapp ? "WhatsApp "+s.whatsapp : ""].filter(Boolean).map(esc);
+    return `<tr><td><a href="#/s/${s.id}"><b>${esc(s.name)}</b></a><small>${esc(s.address)}</small></td>
+     <td>${blocked?'<span class="badge warn">Стоп-лист</span>':contacts.join("<br>")||'<span class="muted">Нет данных</span>'}</td>
+     <td>${website}<small>${esc(source)}</small></td></tr>`;
+  });
+  const pending = c.status === "searching";
+  return `<div class="row spread"><h2>Компании · ${rows.length}</h2><span class="badge accent">Без ИИ</span></div>
+    ${pending?'<p class="alert info" role="status">Ищем компании и проверяем сайты. Таблица обновится автоматически.</p>':""}
+    ${rows.length?`<table class="contacts"><thead><tr><th>Компания и адрес</th><th>Контакты</th><th>Сайт и источник</th></tr></thead><tbody>${rows.join("")}</tbody></table>`:
+      pending?"":'<div class="card empty">Компаний пока нет. Попробуйте короткое название бизнеса и один город.</div>'}
+    <p class="small muted">Данные © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">участники OpenStreetMap</a>. Проверьте соответствие компаний запросу. Сообщения не отправляются.</p>`;
+}
+
 let filter = "all", pollSearch;
 async function viewCampaign(id) {
   const c = await api(`/api/campaigns/${id}`);
@@ -419,6 +488,7 @@ async function viewCampaign(id) {
     : s.status === filter;
   const list = c.suppliers.filter(pick);
   const levels = Object.entries(META.autonomy).map(([k, v]) => `<option value="${k}" ${Number(k) === c.autonomy ? "selected" : ""}>${k}. ${esc(v.name)}</option>`).join("");
+  const failedSearch = c.status === "paused" && c.search_note && !c.suppliers.length;
   const priceWord = c.mode === "sell" ? ["Ваша цена", "минимум"] : ["Цель", "максимум"];
 
   layout(`<a class="back" href="#/campaigns">‹ Поиски</a>
@@ -426,14 +496,15 @@ async function viewCampaign(id) {
       ${c.status === "searching" ? `<span class="badge accent">Ищем…</span>` : c.status === "paused" ? `<span class="badge warn">Пауза</span>` : c.status === "done" ? `<span class="badge">Завершён</span>` : `<span class="badge ok">Работает</span>`}</div>
     <h1 style="margin-top:8px">${esc(c.product)}</h1>
     <p class="muted small">${esc(c.region)}${c.audience ? " · " + esc(c.audience) : ""}${c.quantity ? " · " + esc(c.quantity) : ""}${c.target_price ? ` · ${priceWord[0]}: ${c.target_price} ${esc(c.price_unit)}` : ""}${c.limit_price ? `, ${priceWord[1]}: ${c.limit_price}` : ""}</p>
-    ${funnel(c.counts)}
+    ${c.contacts_only?"":funnel(c.counts)}
     ${c.search_note ? `<div class="alert small" style="margin-top:10px">${esc(c.search_note)}</div>` : ""}
     <div class="card" style="margin-top:12px">
-      <label style="margin-top:0">Самостоятельность ИИ</label>
-      <select id="aut">${levels}</select>
+      ${c.contacts_only?"":`<label style="margin-top:0">Самостоятельность ИИ</label>
+      <select id="aut">${levels}</select>`}
       <div class="row wrap-row" style="margin-top:10px">
-        ${c.status === "paused" ? `<button class="secondary" data-act="active">▶ Продолжить</button>` : c.status !== "done" ? `<button class="secondary" data-act="paused">❚❚ Пауза</button>` : ""}
-        <button class="secondary" data-act="searching">Искать ещё</button>
+        ${c.contacts_only || failedSearch ? "" : c.status === "paused" ? `<button class="secondary" data-act="active">▶ Продолжить</button>` : c.status !== "done" ? `<button class="secondary" data-act="paused">❚❚ Пауза</button>` : ""}
+        <button class="secondary" data-act="searching" ${c.status==="searching"?"disabled":""}>${c.contacts_only?"Повторить поиск":"Искать ещё"}</button>
+        ${failedSearch?`<a class="btn" href="#/contacts/${c.id}">Искать без ИИ</a>`:""}
         <button class="ghost" id="add">＋ Добавить вручную</button>
         <button class="ghost" id="addbulk">📋 Вставить списком</button>
       </div>
@@ -454,8 +525,8 @@ async function viewCampaign(id) {
       <textarea name="text" required placeholder="ПакОпт, +7 843 111-22-33, pakopt.ru&#10;Тара+ info@tara.ru"></textarea>
       <p></p><button class="full" type="submit">Добавить всех</button>
     </form>
-    <div class="chips">${tabs.map(([k, t]) => `<button class="chip ${filter === k ? "on" : ""}" data-f="${k}">${t}</button>`).join("")}</div>
-    ${list.length ? list.map(supplierCard).join("") : `<div class="card empty">${c.status === "searching" ? "Ищем компании. Список обновится автоматически." : "Здесь пусто."}</div>`}
+    ${c.contacts_only ? contactsTable(c) : `<div class="chips">${tabs.map(([k, t]) => `<button class="chip ${filter === k ? "on" : ""}" data-f="${k}">${t}</button>`).join("")}</div>
+    ${list.length ? list.map(supplierCard).join("") : `<div class="card empty">${c.status === "searching" ? "Ищем компании. Список обновится автоматически." : "Здесь пусто."}</div>`}`}
     <p style="margin-top:20px"><button class="danger full" id="del">Удалить поиск и все данные</button></p>
   `, "campaigns");
   bindGo();
@@ -476,7 +547,7 @@ async function viewCampaign(id) {
     toast(b.dataset.act === "searching" ? "Ищем ещё" : "Готово");
     viewCampaign(id);
   }));
-  document.getElementById("aut").addEventListener("change", async (e) => {
+  document.getElementById("aut")?.addEventListener("change", async (e) => {
     await api(`/api/campaigns/${id}`, { method: "PATCH", body: { autonomy: Number(e.target.value) } });
     toast("Уровень изменён");
   });
@@ -576,7 +647,8 @@ async function viewSupplier(id) {
         ${s.relevance_reason ? `<dt>Почему</dt><dd>${esc(s.relevance_reason)} (${s.relevance}%)</dd>` : ""}
       </dl>
     </div>
-    <h2>Переписка</h2>
+    ${s.campaign.contacts_only ? `<div class="alert info">Поиск без ИИ. Переписка отключена.</div>
+    ${s.status==="declined"?'<p>Компания в стоп-листе.</p>':'<button class="ghost" id="optout">Больше не писать этой компании</button>'}` : `<h2>Переписка</h2>
     <div class="thread">${msgs || `<p class="muted small">Сообщений пока нет. ИИ подготовит первое в ближайшую минуту.</p>`}</div>
     ${s.status !== "declined" ? `
     <form id="inc" class="card" style="margin-top:14px">
@@ -590,7 +662,7 @@ async function viewSupplier(id) {
       <textarea name="text" required></textarea>
       <p></p><button class="secondary full" type="submit">${s.email && ME.mail_connected ? "Отправить письмо" : "Подготовить для отправки"}</button>
     </form>
-    <button class="ghost" id="optout">Больше не писать этой компании</button>` : `<div class="alert small" style="margin-top:12px">Компания отказалась или попросила не писать — сообщения ей больше не отправляются.</div>`}
+    <button class="ghost" id="optout">Больше не писать этой компании</button>` : `<div class="alert small" style="margin-top:12px">Компания отказалась или попросила не писать — сообщения ей больше не отправляются.</div>`}`}
     <button class="ghost" id="del" style="color:var(--bad)">Удалить данные о компании</button>
   `, "campaigns");
 
@@ -880,6 +952,12 @@ async function route() {
     if (h === "#/" || h === "") return await viewHome();
     if (h === "#/campaigns") return await viewCampaigns();
     if (h === "#/new") return viewNew();
+    if (h === "#/contacts") return viewContactsNew();
+    if ((m = h.match(/^#\/contacts\/(\d+)$/))) {
+      const previous = await api(`/api/campaigns/${m[1]}`);
+      if (h === location.hash) return viewContactsNew(previous);
+      return;
+    }
     if (h === "#/settings" || h === "#/max") return viewSettings();
     if (META.desktop && h==="#/keys") return await viewKeys();
     if (h === "#/persona") return viewPersona();

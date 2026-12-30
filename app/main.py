@@ -69,13 +69,13 @@ def current_user(request: Request, s=Depends(db)) -> User:
     return user
 
 
-def kick_worker() -> None:
+def kick_worker(contacts_only: bool = False) -> None:
     """Запускает шаг агента сразу, не дожидаясь минуты."""
     if settings.worker_enabled:
         from .worker import tick
 
         try:
-            tick()
+            tick(contacts_only=contacts_only)
         except Exception:
             log.exception("kick_worker")
 
@@ -308,6 +308,7 @@ def meta(request: Request):
         "statuses": SUPPLIER_STATUSES,
         "search_configured": bool(configured_providers()),
         "llm_configured": llm_configured(),
+        "dadata_configured": bool(settings.dadata_api_key),
         "telegram_configured": bool(settings.telegram_bot_token and settings.telegram_bot_username),
         "max_configured": bool(settings.max_bot_token and settings.max_bot_username),
         "persona_styles": persona.STYLES,
@@ -360,6 +361,7 @@ def dashboard(user: User = Depends(current_user), s=Depends(db)):
 
 class CampaignIn(BaseModel):
     mode: str = "buy"
+    contacts_only: bool = False
     product: str = Field(min_length=2, max_length=500)
     region: str = Field(min_length=2, max_length=255)
     audience: str = ""
@@ -387,6 +389,7 @@ def campaign_brief(c: Campaign) -> dict:
         "id": c.id, "mode": c.mode, "product": c.product, "region": c.region, "audience": c.audience,
         "details": c.details, "quantity": c.quantity, "target_price": c.target_price, "limit_price": c.limit_price,
         "price_unit": c.price_unit, "autonomy": c.autonomy, "status": c.status, "search_note": c.search_note,
+        "contacts_only": c.contacts_only,
         "search_queries": c.search_queries or [], "counts": counts,
         "attention": sum(1 for x in c.suppliers if x.needs_human),
         "created_at": c.created_at.isoformat() + "Z",
@@ -402,17 +405,18 @@ def own_campaign(cid: int, user: User, s) -> Campaign:
 
 @app.post("/api/campaigns")
 def create_campaign(data: CampaignIn, bg: BackgroundTasks, user: User = Depends(current_user), s=Depends(db)):
-    if getattr(app.state, "desktop", False) and not llm_configured():
-        raise HTTPException(400, "Сначала добавьте ключ ProxyAPI в разделе «Подключения».")
+    contacts_only = data.contacts_only or not llm_configured()
+    if len(data.product.strip()) < 2 or len(data.region.strip()) < 2:
+        raise HTTPException(400, "Укажите запрос и город или регион.")
     if data.mode not in prompts.MODES:
         raise HTTPException(400, "Неверный режим")
     c = Campaign(user_id=user.id, mode=data.mode, product=data.product.strip(), region=data.region.strip(),
                  audience=data.audience.strip(), details=data.details.strip(), quantity=data.quantity.strip(),
                  target_price=data.target_price, limit_price=data.limit_price, price_unit=data.price_unit.strip(),
-                 autonomy=data.autonomy, status="searching")
+                 contacts_only=contacts_only, autonomy=0 if contacts_only else data.autonomy, status="searching")
     s.add(c)
     s.commit()
-    bg.add_task(kick_worker)
+    bg.add_task(kick_worker, contacts_only)
     return campaign_brief(c)
 
 
@@ -421,18 +425,25 @@ def get_campaign(cid: int, user: User = Depends(current_user), s=Depends(db)):
     c = own_campaign(cid, user, s)
     order = {AGREED: 0, NEGOTIATING: 1, REPLIED: 2}
     sups = sorted(c.suppliers, key=lambda x: (not x.needs_human, order.get(x.status, 5), -x.relevance))
-    return {**campaign_brief(c), "suppliers": [supplier_brief(x) for x in sups]}
+    rows = [supplier_brief(x) for x in sups]
+    if c.contacts_only:
+        for row, sup in zip(rows, sups):
+            row.update(phone=sup.phone, email=sup.email, website=sup.website, telegram=sup.telegram,
+                       whatsapp=sup.whatsapp, source=sup.source, source_url=sup.source_url)
+    return {**campaign_brief(c), "suppliers": rows}
 
 
 @app.patch("/api/campaigns/{cid}")
 def patch_campaign(cid: int, data: CampaignPatch, bg: BackgroundTasks, user: User = Depends(current_user),
                    s=Depends(db)):
     c = own_campaign(cid, user, s)
+    if c.contacts_only and (data.autonomy or data.status in ("active", "paused")):
+        raise HTTPException(400, "Для переписки создайте новый поиск с ИИ.")
     if data.status in ("active", "paused", "done"):
         c.status = data.status
     if data.status == "searching":  # искать ещё
         c.status = "searching"
-        bg.add_task(kick_worker)
+        bg.add_task(kick_worker, c.contacts_only)
     for f in ("autonomy", "details", "target_price", "limit_price"):
         v = getattr(data, f)
         if v is not None:
@@ -472,7 +483,8 @@ def add_supplier(cid: int, data: SupplierIn, bg: BackgroundTasks, user: User = D
         sup.status = DECLINED
         sup.summary = "Ранее просил не писать"
     s.commit()
-    bg.add_task(kick_worker)
+    if not c.contacts_only:
+        bg.add_task(kick_worker)
     return supplier_brief(sup)
 
 
@@ -504,7 +516,7 @@ def add_suppliers_bulk(cid: int, data: BulkIn, bg: BackgroundTasks, user: User =
             sup.summary = "Ранее просил не писать"
         added += 1
     s.commit()
-    if added:
+    if added and not c.contacts_only:
         bg.add_task(kick_worker)
     return {"added": added, "skipped": skipped}
 
@@ -538,12 +550,18 @@ def get_supplier(sid: int, user: User = Depends(current_user), s=Depends(db)):
     sup = own_supplier(sid, user, s)
     return {
         **supplier_brief(sup),
-        "campaign": {"id": sup.campaign.id, "product": sup.campaign.product, "mode": sup.campaign.mode},
+        "campaign": {"id": sup.campaign.id, "product": sup.campaign.product, "mode": sup.campaign.mode,
+                     "contacts_only": sup.campaign.contacts_only},
         "email": sup.email, "phone": sup.phone, "website": sup.website, "telegram": sup.telegram,
         "whatsapp": sup.whatsapp, "categories": sup.categories, "source": sup.source, "source_url": sup.source_url,
         "relevance_reason": sup.relevance_reason,
         "messages": [message_out(m, sup) for m in sup.messages],
     }
+
+
+def require_messaging(sup: Supplier) -> None:
+    if sup.campaign.contacts_only:
+        raise HTTPException(400, "В режиме «Без ИИ» доступен только сбор контактов.")
 
 
 class TextIn(BaseModel):
@@ -554,6 +572,7 @@ class TextIn(BaseModel):
 def paste_incoming(sid: int, data: TextIn, user: User = Depends(current_user), s=Depends(db)):
     """Пользователь вставляет ответ из WhatsApp/Telegram — ИИ разбирает его так же, как письмо."""
     sup = own_supplier(sid, user, s)
+    require_messaging(sup)
     if not llm_configured():
         raise HTTPException(400, "ИИ не настроен")
     try:
@@ -569,6 +588,7 @@ def paste_incoming(sid: int, data: TextIn, user: User = Depends(current_user), s
 def send_own(sid: int, data: TextIn, user: User = Depends(current_user), s=Depends(db)):
     """Пользователь пишет сам. Почтой — отправляем; иначе — черновик со ссылками «отправить»."""
     sup = own_supplier(sid, user, s)
+    require_messaging(sup)
     if sup.status == DECLINED or agent.is_blocked(s, user.id, sup):
         raise HTTPException(400, "Собеседник просил не писать")
     channel = agent.preferred_channel(user, sup) or "manual"
@@ -595,6 +615,7 @@ def approve_message(mid: int, data: ApproveIn, user: User = Depends(current_user
     m = s.get(Message, mid)
     if not m or m.supplier.campaign.user_id != user.id or m.direction != "out":
         raise HTTPException(404, "Не найдено")
+    require_messaging(m.supplier)
     if m.status not in ("draft", "failed"):
         raise HTTPException(400, "Сообщение уже обработано")
     if data.body:
@@ -634,6 +655,7 @@ class ResolveIn(BaseModel):
 @app.post("/api/suppliers/{sid}/resolve")
 def resolve(sid: int, data: ResolveIn, user: User = Depends(current_user), s=Depends(db)):
     sup = own_supplier(sid, user, s)
+    require_messaging(sup)
     if data.status in (AGREED, DECLINED, NEGOTIATING, REPLIED):
         sup.status = data.status
     if data.note:

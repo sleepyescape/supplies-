@@ -72,6 +72,8 @@ class Campaign(Base):
     limit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     price_unit: Mapped[str] = mapped_column(String(64), default="₽ за шт.")
     autonomy: Mapped[int] = mapped_column(Integer, default=1)
+    # Закрепляется при создании, в том числе после включения ИИ.
+    contacts_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # draft → searching → active ⇄ paused → done
     status: Mapped[str] = mapped_column(String(32), default="searching")
     search_queries: Mapped[list] = mapped_column(JSON, default=list)

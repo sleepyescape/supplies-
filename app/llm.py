@@ -22,6 +22,37 @@ class LLMError(RuntimeError):
     pass
 
 
+class ProviderError(LLMError):
+    """Only vetted messages can be shown to users. Never echo headers or response bodies."""
+
+
+def provider_error(exc: Exception, model: str) -> ProviderError:
+    from openai import APIConnectionError, APITimeoutError
+    import ssl
+
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        hint = {
+            400: "Сервис отклонил параметры запроса. Проверьте доступность модели.",
+            401: "Ключ отклонён. Сохраните действующий ключ в «Подключениях».",
+            402: "Проверьте баланс аккаунта и оставшийся бюджет конкретного ключа.",
+            403: "Нет доступа. Проверьте список разрешённых моделей и ограничения ключа.",
+            404: "Модель или адрес API недоступны.",
+            429: "Превышен лимит запросов. Подождите минуту и попробуйте снова.",
+        }.get(status, "Сервис временно недоступен. Повторите позже." if status >= 500 else "Запрос отклонён.")
+        return ProviderError(f"{model} · HTTP {status}. {hint}")
+    if isinstance(exc, APITimeoutError):
+        return ProviderError(f"{model} не ответила вовремя. Повторите позже.")
+    if isinstance(exc, APIConnectionError):
+        cause = exc
+        for _ in range(6):
+            if isinstance(cause, ssl.SSLError):
+                return ProviderError("Не удалось проверить сертификат. Проверьте дату и время на ноутбуке и подключение.")
+            cause = getattr(cause, "__cause__", None)
+        return ProviderError("Нет соединения с сервисом ИИ. Проверьте интернет и доступность API.")
+    return ProviderError("Не удалось выполнить запрос к модели. Проверьте подключение и баланс.")
+
+
 class BudgetExceeded(LLMError):
     pass
 
@@ -76,14 +107,19 @@ class OpenAILLM:
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "response_format": {"type": "json_object"},
         }
+        # ProxyAPI reserves the cost of the maximum output before forwarding a request.
+        if settings.openai_base_url.rstrip("/") == "https://api.proxyapi.ru/v1" and model.startswith("openai/gpt-5"):
+            params["max_completion_tokens"] = {"test": 512, "search_queries": 1024, "score": 4096}.get(purpose, 2048)
         effort = settings.llm_reasoning_effort
         if effort and (model.startswith("gpt-5") or model.startswith("o")):
             params["reasoning_effort"] = effort
         try:
             resp = self.client.chat.completions.create(**params)
         except Exception as exc:  # сеть, ключ, лимиты провайдера
-            raise LLMError("Сервис ИИ недоступен. Проверьте ключ, модель и баланс.") from exc
+            raise provider_error(exc, model) from exc
 
+        if not getattr(resp, "choices", None):
+            raise ProviderError(f"{model} вернула пустой ответ. Повторите позже.")
         usage = resp.usage
         if usage:
             p_in, p_out = _price(model)
@@ -93,14 +129,16 @@ class OpenAILLM:
                                tokens_out=usage.completion_tokens, cost_usd=cost))
                 s.commit()
 
-        text = resp.choices[0].message.content or "{}"
+        text = resp.choices[0].message.content
+        if not text or resp.choices[0].finish_reason == "length":
+            raise ProviderError(f"{model} не завершила ответ. Попробуйте более короткий запрос.")
         try:
             result = json.loads(text)
             if not isinstance(result, dict):
-                raise LLMError("ИИ вернул неожиданный формат данных.")
+                raise ProviderError("ИИ вернул неожиданный формат данных.")
             return result
         except json.JSONDecodeError as exc:
-            raise LLMError("ИИ вернул ответ в неверном формате.") from exc
+            raise ProviderError("ИИ вернул ответ в неверном формате.") from exc
 
 
 _llm: LLM | None = None

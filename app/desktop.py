@@ -323,7 +323,7 @@ def install(port, tunnel: Tunnel, quit_app):
                 result = llm.get_llm().json("test", 'Return JSON {"ok":true}', "Test JSON", fast=fast)
                 if result.get("ok") is not True:
                     raise HTTPException(400, "Модель не подтвердила формат ответа.")
-        except llm.BudgetExceeded as exc:
+        except (llm.BudgetExceeded, llm.ProviderError) as exc:
             raise HTTPException(400, str(exc)) from exc
         except llm.LLMError as exc:
             raise HTTPException(400, "Проверьте ключ, баланс ProxyAPI и доступность GPT-5.4 mini и nano.") from exc

@@ -301,3 +301,22 @@ summary{color:var(--accent);font-weight:700;font-size:15px}
   .chip{color:var(--text);background:var(--card)}.chip.on{background:var(--text);color:var(--bg)}
   .bubble.draft{background:var(--warn-soft);color:var(--text)}
 }
+
+/* Справочник компаний без ИИ */
+.basic-intro, #contacts-form { margin-top: 18px; }
+.basic-intro p { margin-bottom: 14px; }
+.contacts { width:100%; table-layout:fixed; border-spacing:0; border-collapse:separate;
+  font-size:14px; border:1px solid var(--line); background:var(--card); border-radius:14px; overflow:hidden; }
+.contacts th,.contacts td { text-align:left; vertical-align:top; padding:14px 12px; overflow-wrap:anywhere; }
+.contacts th { background:var(--accent-soft); color:var(--accent); font-size:13px; }
+.contacts td { border-top:1px solid var(--line); }
+.contacts th:first-child { width:37%; }
+.contacts small { display:block; font-size:13px; margin-top:5px; color:var(--muted); }
+@media(max-width:680px) {
+  .contacts, .contacts tbody, .contacts tr, .contacts td { display:block; }
+  .contacts thead { display:none; }
+  .contacts td { padding:5px 16px; border-top:0; }
+  .contacts tr { padding:10px 0; }
+  .contacts tr + tr { border-top:1px solid var(--line); }
+  .contacts td:first-child a { font-size:16px; }
+}
