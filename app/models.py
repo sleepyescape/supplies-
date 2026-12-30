@@ -72,6 +72,8 @@ class Campaign(Base):
     limit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     price_unit: Mapped[str] = mapped_column(String(64), default="₽ за шт.")
     autonomy: Mapped[int] = mapped_column(Integer, default=1)
+    # Закрепляется при создании, в том числе после включения ИИ.
+    contacts_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # draft → searching → active ⇄ paused → done
     status: Mapped[str] = mapped_column(String(32), default="searching")
     search_queries: Mapped[list] = mapped_column(JSON, default=list)
@@ -191,3 +193,12 @@ class LlmUsage(Base):
     tokens_out: Mapped[int] = mapped_column(Integer, default=0)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class DesktopKeys(Base):
+    """Отдельная таблица для единственного аккаунта на ноутбуке."""
+    __tablename__ = "desktop_keys"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    proxy: Mapped[str] = mapped_column(Text, default="")
+    dadata: Mapped[str] = mapped_column(Text, default="")
+    budget: Mapped[int] = mapped_column(Integer, default=300)

@@ -11,7 +11,7 @@ import re
 import httpx
 
 from . import Candidate, SearchProvider
-from .osm import USER_AGENT, _tag, _telegram
+from .osm import USER_AGENT, _tag, _telegram, category
 
 URL = "https://overpass-api.de/api/interpreter"
 # Слова, которые есть почти в любом запросе и ничего не говорят о товаре
@@ -34,9 +34,13 @@ def stems(query: str, region: str = "") -> list[str]:
     return out[:4]
 
 
-def build_query(words: list[str], region: str, limit: int) -> str:
+def build_query(words: list[str], region: str, limit: int, kind_tag=None) -> str:
     rx = "|".join(re.escape(w) for w in words)
     area = re.sub(r'["\\]', "", region.strip())
+    if kind_tag:
+        key, value = kind_tag
+        return (f'[out:json][timeout:20];area["name"="{area}"]["boundary"="administrative"]->.r;'
+                f'nwr(area.r)["{key}"="{value}"]["name"];out tags {int(limit)};')
     parts = []
     for kind in KINDS:
         sel = '["landuse"="industrial"]' if kind == "industrial" else f'["{kind}"]'
@@ -55,11 +59,16 @@ class OverpassProvider(SearchProvider):
 
     def search(self, query: str, region: str, limit: int = 20) -> list[Candidate]:
         words = stems(query, region)
-        if not words or not region.strip():
+        tag = category(query)
+        if not (words or tag) or not region.strip():
             return []
-        resp = self.client.post(self.url, data={"data": build_query(words, region, min(limit, 40))})
+        params = {"data": build_query(words, region, min(limit, 40), tag)}
+        resp = self.client.get(self.url, params=params) if tag else self.client.post(self.url, data=params)
         resp.raise_for_status()
-        return parse(resp.json(), region)
+        data = resp.json()
+        if data.get("remark") and not data.get("elements"):
+            raise ValueError("Overpass could not complete the query")
+        return parse(data, region)
 
 
 def parse(data: dict, region: str = "") -> list[Candidate]:

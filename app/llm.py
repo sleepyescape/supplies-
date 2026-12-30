@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 import logging
 from typing import Any, Protocol
 
@@ -20,6 +21,48 @@ log = logging.getLogger(__name__)
 
 class LLMError(RuntimeError):
     pass
+
+
+class ProviderError(LLMError):
+    """Only vetted messages can be shown to users. Never echo headers or response bodies."""
+
+
+def provider_error(exc: Exception, model: str) -> ProviderError:
+    from openai import APIConnectionError, APITimeoutError
+    import ssl
+
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        hint = {
+            400: "Сервис отклонил параметры запроса. Проверьте доступность модели.",
+            401: "Ключ отклонён. Сохраните действующий ключ в «Подключениях».",
+            402: "Проверьте баланс аккаунта и оставшийся бюджет конкретного ключа.",
+            403: "Нет доступа. Проверьте список разрешённых моделей и ограничения ключа.",
+            404: "Модель или адрес API недоступны.",
+            429: "Превышен лимит запросов. Подождите минуту и попробуйте снова.",
+        }.get(status, "Сервис временно недоступен. Повторите позже." if status >= 500 else "Запрос отклонён.")
+        return ProviderError(f"{model} · HTTP {status}. {hint}")
+    if isinstance(exc, APITimeoutError):
+        return ProviderError(f"{model} не ответила вовремя. Повторите позже.")
+    if isinstance(exc, APIConnectionError):
+        cause = exc
+        for _ in range(6):
+            if isinstance(cause, ssl.SSLError):
+                return ProviderError("Не удалось проверить сертификат. Проверьте дату и время на ноутбуке и подключение.")
+            cause = getattr(cause, "__cause__", None)
+        return ProviderError("Нет соединения с сервисом ИИ. Проверьте интернет и доступность API.")
+    return ProviderError("Не удалось выполнить запрос к модели. Проверьте подключение и баланс.")
+
+
+def reasoning_effort(model: str, effort: str) -> str:
+    """Effort for reasoning models only. Gateways prefix ids ("openai/gpt-5.4-mini"), so look at the base
+    name. "minimal" exists only in the first gpt-5 family; later gpt-5.x models get "low"."""
+    base = model.rsplit("/", 1)[-1].lower()
+    if not effort or not (base.startswith("gpt-5") or re.match(r"o\d", base)):
+        return ""
+    if effort == "minimal" and re.match(r"gpt-5\.\d", base):
+        return "low"
+    return effort
 
 
 class BudgetExceeded(LLMError):
@@ -43,6 +86,11 @@ def month_spent_rub(session=None) -> float:
 
 
 def _price(model: str) -> tuple[float, float]:
+    # ProxyAPI указывает цены в рублях за миллион токенов. Кэш считаем как обычный ввод.
+    proxy = {"openai/gpt-5.4-mini": (230, 1370), "openai/gpt-5.4-nano": (61, 380)}
+    if model in proxy and settings.openai_base_url.rstrip("/") == "https://api.proxyapi.ru/v1":
+        incoming, outgoing = proxy[model]
+        return incoming / settings.usd_rub, outgoing / settings.usd_rub
     for name, price in MODEL_PRICES_USD.items():
         if model == name or model.startswith(name + "-"):
             return price
@@ -71,14 +119,26 @@ class OpenAILLM:
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "response_format": {"type": "json_object"},
         }
-        effort = settings.llm_reasoning_effort
-        if effort and (model.startswith("gpt-5") or model.startswith("o")):
+        # ProxyAPI reserves the cost of the maximum output before forwarding a request.
+        if settings.openai_base_url.rstrip("/") == "https://api.proxyapi.ru/v1" and model.startswith("openai/gpt-5"):
+            params["max_completion_tokens"] = {"test": 1024, "search_queries": 2048, "score": 4096}.get(purpose, 3072)
+        effort = reasoning_effort(model, settings.llm_reasoning_effort)
+        if effort:
             params["reasoning_effort"] = effort
         try:
             resp = self.client.chat.completions.create(**params)
         except Exception as exc:  # сеть, ключ, лимиты провайдера
-            raise LLMError(f"Ошибка ИИ: {exc}") from exc
+            if getattr(exc, "status_code", None) != 400 or "reasoning_effort" not in params:
+                raise provider_error(exc, model) from exc
+            # Some models or gateways reject the effort value: retry once with the model's default.
+            params.pop("reasoning_effort")
+            try:
+                resp = self.client.chat.completions.create(**params)
+            except Exception as exc2:
+                raise provider_error(exc2, model) from exc2
 
+        if not getattr(resp, "choices", None):
+            raise ProviderError(f"{model} вернула пустой ответ. Повторите позже.")
         usage = resp.usage
         if usage:
             p_in, p_out = _price(model)
@@ -88,11 +148,16 @@ class OpenAILLM:
                                tokens_out=usage.completion_tokens, cost_usd=cost))
                 s.commit()
 
-        text = resp.choices[0].message.content or "{}"
+        text = resp.choices[0].message.content
+        if not text or resp.choices[0].finish_reason == "length":
+            raise ProviderError(f"{model} не завершила ответ. Попробуйте более короткий запрос.")
         try:
-            return json.loads(text)
+            result = json.loads(text)
+            if not isinstance(result, dict):
+                raise ProviderError("ИИ вернул неожиданный формат данных.")
+            return result
         except json.JSONDecodeError as exc:
-            raise LLMError(f"ИИ вернул не JSON: {text[:200]}") from exc
+            raise ProviderError("ИИ вернул ответ в неверном формате.") from exc
 
 
 _llm: LLM | None = None

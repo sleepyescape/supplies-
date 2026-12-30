@@ -62,18 +62,20 @@ def db():
 def current_user(request: Request, s=Depends(db)) -> User:
     uid = request.session.get("uid")
     user = s.get(User, uid) if uid else None
+    if user and getattr(app.state, "desktop", False) and request.session.get("account") != user.created_at.isoformat():
+        user = None
     if not user:
         raise HTTPException(401, "Нужно войти")
     return user
 
 
-def kick_worker() -> None:
+def kick_worker(contacts_only: bool = False) -> None:
     """Запускает шаг агента сразу, не дожидаясь минуты."""
     if settings.worker_enabled:
         from .worker import tick
 
         try:
-            tick()
+            tick(contacts_only=contacts_only)
         except Exception:
             log.exception("kick_worker")
 
@@ -93,6 +95,8 @@ class LoginIn(BaseModel):
 
 @app.post("/api/register")
 def register(data: RegisterIn, request: Request, s=Depends(db)):
+    if getattr(app.state, "desktop", False) and len(data.password) < 10:
+        raise HTTPException(400, "Выберите пароль длиной от 10 символов")
     if not data.consent:
         raise HTTPException(400, "Нужно согласиться с правилами использования")
     email = data.email.strip().lower()
@@ -105,6 +109,8 @@ def register(data: RegisterIn, request: Request, s=Depends(db)):
     s.add(user)
     s.commit()
     request.session["uid"] = user.id
+    if getattr(app.state, "desktop", False):
+        request.session["account"] = user.created_at.isoformat()
     return me_out(user)
 
 
@@ -114,6 +120,8 @@ def login(data: LoginIn, request: Request, s=Depends(db)):
     if not user or not verify_password(data.password, user.password_hash):
         raise HTTPException(400, "Неверная почта или пароль")
     request.session["uid"] = user.id
+    if getattr(app.state, "desktop", False):
+        request.session["account"] = user.created_at.isoformat()
     return me_out(user)
 
 
@@ -206,6 +214,13 @@ def preview_persona(data: PersonaIn, user: User = Depends(current_user)):
 
 @app.put("/api/me")
 def update_me(data: ProfileIn, user: User = Depends(current_user), s=Depends(db)):
+    if getattr(app.state, "desktop", False):
+        if any((data.smtp_host, data.imap_host, data.mail_password, data.mail_login, data.preferred_channel == "email")):
+            raise HTTPException(400, "На этом ноутбуке почта отключена")
+        if data.max_gw_host and data.max_gw_host.rstrip("/") != "https://api.green-api.com/v3":
+            raise HTTPException(400, "Разрешён только адрес GREEN-API")
+        if data.max_gw_instance and not (data.max_gw_instance.isascii() and data.max_gw_instance.isdigit()):
+            raise HTTPException(400, "ID инстанса должен состоять из цифр")
     for field in ("company_name", "contact_name", "contact_phone", "daily_limit", "smtp_host", "smtp_port",
                   "imap_host", "imap_port", "mail_login"):
         value = getattr(data, field)
@@ -271,7 +286,9 @@ def notify_link(user: User = Depends(current_user), s=Depends(db)):
 def delete_me(request: Request, user: User = Depends(current_user), s=Depends(db)):
     """Удаление аккаунта и всех данных (в т. ч. найденных контактов)."""
     s.query(Event).filter(Event.user_id == user.id).delete()
-    from .models import Blocklist
+    from .models import Blocklist, DesktopKeys
+
+    s.query(DesktopKeys).filter_by(user_id=user.id).delete()
 
     s.query(Blocklist).filter(Blocklist.user_id == user.id).delete()
     s.delete(user)
@@ -281,13 +298,17 @@ def delete_me(request: Request, user: User = Depends(current_user), s=Depends(db
 
 
 @app.get("/api/meta")
-def meta():
+def meta(request: Request):
+    desktop = getattr(app.state, "desktop", False)
     return {
+        "desktop": desktop,
+        "local": desktop and request.headers.get("host", "").startswith("127.0.0.1:"),
         "modes": prompts.MODES,
         "autonomy": {k: {"name": v["name"], "short": v["short"]} for k, v in prompts.AUTONOMY_LEVELS.items()},
         "statuses": SUPPLIER_STATUSES,
         "search_configured": bool(configured_providers()),
         "llm_configured": llm_configured(),
+        "dadata_configured": bool(settings.dadata_api_key),
         "telegram_configured": bool(settings.telegram_bot_token and settings.telegram_bot_username),
         "max_configured": bool(settings.max_bot_token and settings.max_bot_username),
         "persona_styles": persona.STYLES,
@@ -340,6 +361,7 @@ def dashboard(user: User = Depends(current_user), s=Depends(db)):
 
 class CampaignIn(BaseModel):
     mode: str = "buy"
+    contacts_only: bool = False
     product: str = Field(min_length=2, max_length=500)
     region: str = Field(min_length=2, max_length=255)
     audience: str = ""
@@ -348,7 +370,7 @@ class CampaignIn(BaseModel):
     target_price: float | None = None
     limit_price: float | None = None
     price_unit: str = "₽ за шт."
-    autonomy: int = Field(default=1, ge=0, le=3)
+    autonomy: int = Field(default=0, ge=0, le=3)
 
 
 class CampaignPatch(BaseModel):
@@ -367,6 +389,7 @@ def campaign_brief(c: Campaign) -> dict:
         "id": c.id, "mode": c.mode, "product": c.product, "region": c.region, "audience": c.audience,
         "details": c.details, "quantity": c.quantity, "target_price": c.target_price, "limit_price": c.limit_price,
         "price_unit": c.price_unit, "autonomy": c.autonomy, "status": c.status, "search_note": c.search_note,
+        "contacts_only": c.contacts_only,
         "search_queries": c.search_queries or [], "counts": counts,
         "attention": sum(1 for x in c.suppliers if x.needs_human),
         "created_at": c.created_at.isoformat() + "Z",
@@ -382,15 +405,18 @@ def own_campaign(cid: int, user: User, s) -> Campaign:
 
 @app.post("/api/campaigns")
 def create_campaign(data: CampaignIn, bg: BackgroundTasks, user: User = Depends(current_user), s=Depends(db)):
+    contacts_only = data.contacts_only or not llm_configured()
+    if len(data.product.strip()) < 2 or len(data.region.strip()) < 2:
+        raise HTTPException(400, "Укажите запрос и город или регион.")
     if data.mode not in prompts.MODES:
         raise HTTPException(400, "Неверный режим")
     c = Campaign(user_id=user.id, mode=data.mode, product=data.product.strip(), region=data.region.strip(),
                  audience=data.audience.strip(), details=data.details.strip(), quantity=data.quantity.strip(),
                  target_price=data.target_price, limit_price=data.limit_price, price_unit=data.price_unit.strip(),
-                 autonomy=data.autonomy, status="searching")
+                 contacts_only=contacts_only, autonomy=0 if contacts_only else data.autonomy, status="searching")
     s.add(c)
     s.commit()
-    bg.add_task(kick_worker)
+    bg.add_task(kick_worker, contacts_only)
     return campaign_brief(c)
 
 
@@ -399,18 +425,25 @@ def get_campaign(cid: int, user: User = Depends(current_user), s=Depends(db)):
     c = own_campaign(cid, user, s)
     order = {AGREED: 0, NEGOTIATING: 1, REPLIED: 2}
     sups = sorted(c.suppliers, key=lambda x: (not x.needs_human, order.get(x.status, 5), -x.relevance))
-    return {**campaign_brief(c), "suppliers": [supplier_brief(x) for x in sups]}
+    rows = [supplier_brief(x) for x in sups]
+    if c.contacts_only:
+        for row, sup in zip(rows, sups):
+            row.update(phone=sup.phone, email=sup.email, website=sup.website, telegram=sup.telegram,
+                       whatsapp=sup.whatsapp, source=sup.source, source_url=sup.source_url)
+    return {**campaign_brief(c), "suppliers": rows}
 
 
 @app.patch("/api/campaigns/{cid}")
 def patch_campaign(cid: int, data: CampaignPatch, bg: BackgroundTasks, user: User = Depends(current_user),
                    s=Depends(db)):
     c = own_campaign(cid, user, s)
+    if c.contacts_only and (data.autonomy or data.status in ("active", "paused")):
+        raise HTTPException(400, "Для переписки создайте новый поиск с ИИ.")
     if data.status in ("active", "paused", "done"):
         c.status = data.status
     if data.status == "searching":  # искать ещё
         c.status = "searching"
-        bg.add_task(kick_worker)
+        bg.add_task(kick_worker, c.contacts_only)
     for f in ("autonomy", "details", "target_price", "limit_price"):
         v = getattr(data, f)
         if v is not None:
@@ -450,7 +483,8 @@ def add_supplier(cid: int, data: SupplierIn, bg: BackgroundTasks, user: User = D
         sup.status = DECLINED
         sup.summary = "Ранее просил не писать"
     s.commit()
-    bg.add_task(kick_worker)
+    if not c.contacts_only:
+        bg.add_task(kick_worker)
     return supplier_brief(sup)
 
 
@@ -482,7 +516,7 @@ def add_suppliers_bulk(cid: int, data: BulkIn, bg: BackgroundTasks, user: User =
             sup.summary = "Ранее просил не писать"
         added += 1
     s.commit()
-    if added:
+    if added and not c.contacts_only:
         bg.add_task(kick_worker)
     return {"added": added, "skipped": skipped}
 
@@ -516,12 +550,18 @@ def get_supplier(sid: int, user: User = Depends(current_user), s=Depends(db)):
     sup = own_supplier(sid, user, s)
     return {
         **supplier_brief(sup),
-        "campaign": {"id": sup.campaign.id, "product": sup.campaign.product, "mode": sup.campaign.mode},
+        "campaign": {"id": sup.campaign.id, "product": sup.campaign.product, "mode": sup.campaign.mode,
+                     "contacts_only": sup.campaign.contacts_only},
         "email": sup.email, "phone": sup.phone, "website": sup.website, "telegram": sup.telegram,
         "whatsapp": sup.whatsapp, "categories": sup.categories, "source": sup.source, "source_url": sup.source_url,
         "relevance_reason": sup.relevance_reason,
         "messages": [message_out(m, sup) for m in sup.messages],
     }
+
+
+def require_messaging(sup: Supplier) -> None:
+    if sup.campaign.contacts_only:
+        raise HTTPException(400, "В режиме «Без ИИ» доступен только сбор контактов.")
 
 
 class TextIn(BaseModel):
@@ -532,6 +572,7 @@ class TextIn(BaseModel):
 def paste_incoming(sid: int, data: TextIn, user: User = Depends(current_user), s=Depends(db)):
     """Пользователь вставляет ответ из WhatsApp/Telegram — ИИ разбирает его так же, как письмо."""
     sup = own_supplier(sid, user, s)
+    require_messaging(sup)
     if not llm_configured():
         raise HTTPException(400, "ИИ не настроен")
     try:
@@ -547,6 +588,7 @@ def paste_incoming(sid: int, data: TextIn, user: User = Depends(current_user), s
 def send_own(sid: int, data: TextIn, user: User = Depends(current_user), s=Depends(db)):
     """Пользователь пишет сам. Почтой — отправляем; иначе — черновик со ссылками «отправить»."""
     sup = own_supplier(sid, user, s)
+    require_messaging(sup)
     if sup.status == DECLINED or agent.is_blocked(s, user.id, sup):
         raise HTTPException(400, "Собеседник просил не писать")
     channel = agent.preferred_channel(user, sup) or "manual"
@@ -573,6 +615,7 @@ def approve_message(mid: int, data: ApproveIn, user: User = Depends(current_user
     m = s.get(Message, mid)
     if not m or m.supplier.campaign.user_id != user.id or m.direction != "out":
         raise HTTPException(404, "Не найдено")
+    require_messaging(m.supplier)
     if m.status not in ("draft", "failed"):
         raise HTTPException(400, "Сообщение уже обработано")
     if data.body:
@@ -612,6 +655,7 @@ class ResolveIn(BaseModel):
 @app.post("/api/suppliers/{sid}/resolve")
 def resolve(sid: int, data: ResolveIn, user: User = Depends(current_user), s=Depends(db)):
     sup = own_supplier(sid, user, s)
+    require_messaging(sup)
     if data.status in (AGREED, DECLINED, NEGOTIATING, REPLIED):
         sup.status = data.status
     if data.note:
@@ -662,6 +706,16 @@ def service_worker():
 
 @app.get("/privacy")
 def privacy():
+    if getattr(app.state, "desktop", False):
+        from fastapi.responses import HTMLResponse
+        from html import escape
+        path = Path("data/operator.txt")
+        info = path.read_text(encoding="utf-8") if path.exists() else ""
+        html = (STATIC / "privacy.html").read_text(encoding="utf-8")
+        if info:
+            html = html.replace("[Название, ИНН, адрес, почта для обращений по персональным данным — заполнить перед запуском]", escape(info))
+            html = html.replace("Шаблон. Перед запуском владелец сервиса указывает свои реквизиты и сверяет текст с юристом.", "Условия частного доступа с ноутбука.")
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
     return FileResponse(STATIC / "privacy.html")
 
 

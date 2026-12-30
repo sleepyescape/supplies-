@@ -8,11 +8,16 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Снабженец">
-  <title>Снабженец — ИИ-поиск поставщиков и покупателей</title>
-  
+  <title>Демонстрация · Снабженец</title>
+
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="stylesheet" href="style.css">
+  <style>
+    .demo-info { background:#fff1cc; color:#523812; text-align:center; font-size:14px; padding:12px 16px; }
+    .demo-info a { color:#143fbb; text-decoration:underline; font-weight:700; }
+    #keys, #maxf, #mail, #chan, #pairform, form:has(input[type=password]) { display:none !important; }
+  </style>
 </head>
 <body>
   <div id="splash" aria-hidden="true">
@@ -26,6 +31,9 @@
     </svg>
     <div class="sp-name">Снабженец</div>
   </div>
+  <aside class="demo-info">Демо с вымышленными данными. Не вводите ключи и пароли.
+    <a href="./">Скачать рабочую версию</a>
+  </aside>
   <div id="app"></div>
   <script src="mock.js"></script>
   <script src="app.js"></script>

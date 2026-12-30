@@ -11,7 +11,7 @@ from . import agent, notify
 from .channels import ChannelError, fetch_new_emails
 from .config import settings
 from .db import SessionLocal
-from .llm import BudgetExceeded, LLMError, get_llm, llm_configured
+from .llm import BudgetExceeded, LLMError, ProviderError, get_llm, llm_configured
 from .models import Campaign, User
 from .search import configured_providers
 from .search.website import enrich
@@ -21,28 +21,50 @@ _budget_warned = False
 _lock = threading.Lock()
 
 
-def tick() -> None:
+def tick(*, contacts_only: bool = False) -> None:
     """Один шаг агента. Два шага одновременно не идут (иначе возможна двойная отправка)."""
     if not _lock.acquire(blocking=False):
         return
     try:
-        _tick()
+        _tick(contacts_only)
     finally:
         _lock.release()
 
 
-def _tick() -> None:
+def _tick(contacts_only: bool = False) -> None:
     global _budget_warned
     with SessionLocal() as s:
-        notify.link_chats(s)
-        if not llm_configured():
-            log.warning("OPENAI_API_KEY не задан — агент не работает")
+        # A manual directory lookup never starts unrelated paid jobs or consumes MAX messages.
+        pending = select(Campaign).where(Campaign.status == "searching", Campaign.contacts_only.is_(True))
+        for c in s.scalars(pending).all():
+            cid = c.id
+            try:
+                agent.run_search(s, c, None, configured_providers(contacts_only=True), enrich)
+            except Exception:
+                s.rollback()
+                log.exception("Ошибка поиска контактов %s", cid)
+                c = s.get(Campaign, cid)
+                if c is not None:
+                    c.status = "done"
+                    c.search_note = "Не удалось завершить поиск. Проверьте подключение и повторите запрос."
+                    s.commit()
+        if contacts_only or not llm_configured():
             return
+        notify.link_chats(s)
         llm = get_llm()
         try:
-            for c in s.scalars(select(Campaign).where(Campaign.status == "searching")).all():
-                agent.run_search(s, c, llm, configured_providers(), enrich)
-            for c in s.scalars(select(Campaign).where(Campaign.status == "active")).all():
+            for c in s.scalars(select(Campaign).where(Campaign.status == "searching", Campaign.contacts_only.is_(False))).all():
+                try:
+                    agent.run_search(s, c, llm, configured_providers(), enrich)
+                except LLMError as exc:
+                    s.rollback()
+                    c.status = "paused"
+                    reason = str(exc) if isinstance(exc, (ProviderError, BudgetExceeded)) else (
+                        "Не удалось получить ответ ИИ. Проверьте подключение и баланс.")
+                    c.search_note = reason + " Нажмите «Искать ещё» для повтора или создайте поиск без ИИ."
+                    agent.add_event(s, c.user_id, "error", c.search_note, c.id)
+                    s.commit()
+            for c in s.scalars(select(Campaign).where(Campaign.status == "active", Campaign.contacts_only.is_(False))).all():
                 agent.outreach(s, c, llm)
                 agent.followups(s, c, llm)
             for user in s.scalars(select(User).where(User.max_gw_instance != "")).all():

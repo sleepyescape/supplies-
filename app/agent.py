@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Callable, Protocol
 
@@ -156,10 +157,22 @@ def _dedup_key(c: Candidate) -> str:
     return "n:" + c.name.lower().strip()
 
 
-def run_search(s, campaign: Campaign, llm: LLM, providers: list[SearchProvider],
+def _finish_contacts(s, campaign: Campaign, count: int, good: int, errors: list[str]) -> int:
+    campaign.status = "done"
+    campaign.search_note = " ".join(dict.fromkeys(errors))[:2000]
+    s.add(Event(user_id=campaign.user_id, campaign_id=campaign.id, kind="found", notified=True,
+                text=f"«{campaign.product}» · Без ИИ. Новых компаний — {count}, с контактами — {good}."))
+    s.commit()
+    return good
+
+
+def run_search(s, campaign: Campaign, llm: LLM | None, providers: list[SearchProvider],
                enrich: Callable[[Candidate], Candidate] | None = None) -> int:
     """Ищет поставщиков, оценивает их и сохраняет. Возвращает число подходящих."""
     user = campaign.user
+    basic = campaign.contacts_only
+    if not providers and basic:
+        return _finish_contacts(s, campaign, 0, 0, ["Нет доступных источников. Включите OpenStreetMap или добавьте ключ DaData."])
     if not providers:
         campaign.search_note = ("Поиск по картам не подключён: администратор должен указать ключ "
                                 "YANDEX_MAPS_API_KEY или TWOGIS_API_KEY либо включить OSM_SEARCH. Поставщиков можно добавить вручную.")
@@ -168,9 +181,17 @@ def run_search(s, campaign: Campaign, llm: LLM, providers: list[SearchProvider],
         s.commit()
         return 0
 
-    brief = prompts.campaign_brief(campaign, user)
-    queries = llm.json("search_queries", prompts.search_queries(campaign.mode), brief, fast=True).get("queries") or []
-    queries = [q for q in queries if isinstance(q, str) and q.strip()][:6] or [campaign.product]
+    if basic:
+        # Without a model, search for the business itself, not the item it may buy.
+        audience = campaign.audience.strip() if campaign.mode == "sell" else ""
+        queries = [audience or campaign.product.strip()]
+        brief = ""
+    else:
+        if llm is None:
+            raise LLMError("Для этого поиска нужен ИИ.")
+        brief = prompts.campaign_brief(campaign, user)
+        queries = llm.json("search_queries", prompts.search_queries(campaign.mode), brief, fast=True).get("queries") or []
+        queries = [q for q in queries if isinstance(q, str) and q.strip()][:6] or [campaign.product]
     campaign.search_queries = queries
 
     existing = {_dedup_key(Candidate(name=x.name, website=x.website, phone=x.phone)) for x in campaign.suppliers}
@@ -181,43 +202,62 @@ def run_search(s, campaign: Campaign, llm: LLM, providers: list[SearchProvider],
             try:
                 for c in provider.search(q, campaign.region, limit=20):
                     key = _dedup_key(c)
-                    if key not in existing and key not in found:
-                        found[key] = c
-            except Exception as exc:  # один упавший источник не должен ломать поиск
-                errors.append(f"{provider.name}: {exc}")
+                    if key in existing:
+                        continue
+                    if basic and key in found:
+                        prev = found[key]
+                        for attr in ("email", "phone", "telegram", "whatsapp", "address"):
+                            if not getattr(prev, attr):
+                                setattr(prev, attr, getattr(c, attr))
+                    else:
+                        found.setdefault(key, c)
+            except Exception:  # Keep transport errors, URLs and credentials out of the results.
+                name = {"osm": "OpenStreetMap", "overpass": "OpenStreetMap (Overpass)",
+                        "dadata": "DaData"}.get(provider.name, provider.name)
+                errors.append(f"Источник {name} не ответил. Повторите поиск позже.")
         if len(found) >= settings.max_suppliers_per_campaign:
             break
     candidates = list(found.values())[: settings.max_suppliers_per_campaign]
 
-    if enrich:
+    if enrich and basic and candidates:
+        def contacts(c):
+            try:
+                return enrich(c)
+            except Exception:
+                return c  # keep the directory entry even when its website cannot be read
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            candidates = list(pool.map(contacts, candidates))
+    elif enrich:
         candidates = [enrich(c) for c in candidates]
 
     scores: dict[int, dict] = {}
-    for i in range(0, len(candidates), 15):
-        batch = [
-            {"id": i + j, "name": c.name, "categories": c.categories, "about": redact(c.about)[:400]}
-            for j, c in enumerate(candidates[i:i + 15])
-        ]
-        try:
-            res = llm.json("score", prompts.score(campaign.mode), brief + "\n\nОрганизации:\n" + json.dumps(batch, ensure_ascii=False),
-                           fast=True)
-            for item in res.get("items", []):
-                if isinstance(item, dict) and isinstance(item.get("id"), int):
-                    scores[item["id"]] = item
-        except LLMError as exc:
-            errors.append(str(exc))
+    if not basic:
+        for i in range(0, len(candidates), 15):
+            batch = [
+                {"id": i + j, "name": c.name, "categories": c.categories, "about": redact(c.about)[:400]}
+                for j, c in enumerate(candidates[i:i + 15])
+            ]
+            try:
+                res = llm.json("score", prompts.score(campaign.mode), brief + "\n\nОрганизации:\n" + json.dumps(batch, ensure_ascii=False),
+                               fast=True)
+                for item in res.get("items", []):
+                    if isinstance(item, dict) and isinstance(item.get("id"), int):
+                        scores[item["id"]] = item
+            except LLMError as exc:
+                errors.append(str(exc))
 
     good = 0
     for idx, c in enumerate(candidates):
         sc = scores.get(idx, {})
-        score = int(sc.get("score", 50) or 0)
+        score = 0 if basic else int(sc.get("score", 50) or 0)
         sup = Supplier(
             campaign_id=campaign.id, name=c.name[:500], address=c.address[:500], phone=c.phone[:64],
             email=c.email[:255], website=c.website[:500], telegram=c.telegram[:255], whatsapp=c.whatsapp[:64],
             categories=c.categories[:500], about=c.about[:3000], source=c.source, source_url=c.source_url[:500],
             relevance=score, relevance_reason=str(sc.get("reason", ""))[:1000],
         )
-        if score < settings.relevance_threshold:
+        if not basic and score < settings.relevance_threshold:
             sup.status = REJECTED
         elif not (c.email or c.phone or c.whatsapp or c.telegram):
             sup.status = NO_CONTACT
@@ -230,6 +270,8 @@ def run_search(s, campaign: Campaign, llm: LLM, providers: list[SearchProvider],
             sup.summary = "Ранее просил не писать"
             good -= 1
 
+    if basic:
+        return _finish_contacts(s, campaign, len(candidates), good, errors)
     campaign.status = "active"
     campaign.search_note = "; ".join(errors)[:2000]
     who = prompts.MODES[campaign.mode]["counterparties"]
@@ -244,6 +286,8 @@ def run_search(s, campaign: Campaign, llm: LLM, providers: list[SearchProvider],
 def deliver(s, msg: Message, mailer: Mailer = send_email) -> bool:
     """Отправляет сообщение (email). Ручные сообщения помечаются отправленными, когда пользователь нажал кнопку."""
     sup = msg.supplier
+    if sup.campaign.contacts_only:
+        return False
     user = sup.campaign.user
     if is_blocked(s, user.id, sup) or sup.status == DECLINED:
         msg.status = "cancelled"
@@ -321,6 +365,8 @@ def _after_send(sup: Supplier, msg: Message) -> None:
 
 def outreach(s, campaign: Campaign, llm: LLM, mailer: Mailer = send_email) -> int:
     """Готовит/отправляет первые запросы с учётом дневного лимита. Возвращает число обработанных."""
+    if campaign.contacts_only:
+        return 0
     user = campaign.user
     left = daily_left(s, user, campaign.mode)
     done = 0
@@ -363,7 +409,7 @@ def outreach(s, campaign: Campaign, llm: LLM, mailer: Mailer = send_email) -> in
 def followups(s, campaign: Campaign, llm: LLM, mailer: Mailer = send_email) -> int:
     """Одно напоминание, если собеседник молчит. Только почтой, с уровня «Разведчик»
     и только при поиске поставщиков: покупателям без ответа повторно не пишем."""
-    if campaign.autonomy < 1 or campaign.mode == "sell":
+    if campaign.contacts_only or campaign.autonomy < 1 or campaign.mode == "sell":
         return 0
     border = now() - timedelta(hours=settings.followup_after_hours)
     sent = 0
@@ -535,7 +581,7 @@ def process_mail(s, user: User, llm: LLM, fetch: Callable[[User, set[str], set[s
     """Забирает ответы поставщиков из почты и обрабатывает их."""
     sups = s.scalars(
         select(Supplier).join(Campaign)
-        .where(Campaign.user_id == user.id, Supplier.email != "",
+        .where(Campaign.user_id == user.id, Campaign.contacts_only.is_(False), Supplier.email != "",
                Supplier.status.in_([CONTACTED, REPLIED, NEGOTIATING, AGREED]))
         .order_by(Supplier.last_activity.desc())
     ).all()
@@ -577,7 +623,7 @@ def process_max(s, user: User, llm: LLM, gateway=None, mailer: Mailer = send_ema
             continue
         sup = s.scalar(
             select(Supplier).join(Campaign)
-            .where(Campaign.user_id == user.id, Supplier.max_chat_id == item.chat_id)
+            .where(Campaign.user_id == user.id, Campaign.contacts_only.is_(False), Supplier.max_chat_id == item.chat_id)
             .order_by(Supplier.last_activity.desc())
         )
         duplicate = item.message_id and s.scalar(select(Message).where(Message.external_id == item.message_id))

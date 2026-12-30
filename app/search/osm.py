@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import threading
 import time
 
 import httpx
@@ -18,6 +19,41 @@ BUSINESS_CLASSES = {"shop", "office", "craft", "amenity", "industrial", "man_mad
 SKIP_TYPES = {"yes", "house", "residential", "apartments", "parking", "bench", "toilets", "waste_basket"}
 
 
+# Only exact, common business categories use Nominatim's special phrases.
+# Send company names and other free-form queries unchanged.
+CATEGORIES = {
+    alias: (key, value)
+    for key, value, aliases in (
+        ("amenity", "cafe", ("кафе", "кофейня", "кофейни", "кафе и кофейни")),
+        ("amenity", "restaurant", ("ресторан", "рестораны")),
+        ("amenity", "fast_food", ("фастфуд", "фастфуды")),
+        ("amenity", "pharmacy", ("аптека", "аптеки")),
+        ("amenity", "clinic", ("клиника", "клиники")),
+        ("amenity", "dentist", ("стоматология", "стоматологии")),
+        ("shop", "bakery", ("пекарня", "пекарни", "булочная", "булочные")),
+        ("shop", "confectionery", ("кондитерская", "кондитерские")),
+        ("shop", "car_repair", ("автосервис", "автосервисы", "сто")),
+        ("shop", "car_parts", ("автозапчасти", "магазины автозапчастей")),
+        ("shop", "florist", ("цветы", "цветочные магазины")),
+        ("shop", "supermarket", ("супермаркет", "супермаркеты")),
+        ("shop", "furniture", ("мебель", "магазины мебели")),
+        ("shop", "hairdresser", ("парикмахерская", "парикмахерские")),
+        ("shop", "beauty", ("салон красоты", "салоны красоты")),
+        ("tourism", "hotel", ("отель", "отели", "гостиница", "гостиницы")),
+    )
+    for alias in aliases
+}
+
+
+def category(query):
+    return CATEGORIES.get(" ".join(query.casefold().split()))
+
+
+# All campaigns on a laptop share the public service's rate limit.
+_request_lock = threading.Lock()
+_last_request = 0.0
+
+
 class OsmProvider(SearchProvider):
     name = "osm"
 
@@ -25,18 +61,36 @@ class OsmProvider(SearchProvider):
         self.url = url
         self.client = client or httpx.Client(timeout=25, headers={"User-Agent": USER_AGENT})
         self.min_interval = min_interval
-        self._last = 0.0
 
-    def _wait(self) -> None:
-        delay = self._last + self.min_interval - time.monotonic()
-        if delay > 0:
-            time.sleep(delay)
-        self._last = time.monotonic()
+        self._regions = {}
+
+    def _get(self, params):
+        global _last_request
+        with _request_lock:
+            delay = _last_request + self.min_interval - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            _last_request = time.monotonic()
+            resp = self.client.get(self.url, params=params)
+        resp.raise_for_status()
+        return resp.json()
+
+    def _bounds(self, region: str) -> str:
+        # Without a bounding box, a name such as Казань also finds unrelated businesses called Казан.
+        if region not in self._regions:
+            places = self._get({"q": region, "format": "jsonv2", "countrycodes": "ru",
+                                "limit": 1, "accept-language": "ru"})
+            if not places or (places[0].get("category") or places[0].get("class")) not in {"place", "boundary"}:
+                raise ValueError("Регион не найден")
+            south, north, west, east = places[0]["boundingbox"]
+            self._regions[region] = f"{west},{north},{east},{south}"
+        return self._regions[region]
 
     def search(self, query: str, region: str, limit: int = 20) -> list[Candidate]:
-        self._wait()
+        pair = category(query) if region else None
+        text = f"[{pair[1]}]" if pair else (f"{query}, {region}" if region else query)
         params = {
-            "q": f"{query}, {region}" if region else query,
+            "q": text,
             "format": "jsonv2",
             "extratags": 1,
             "addressdetails": 0,
@@ -44,9 +98,9 @@ class OsmProvider(SearchProvider):
             "countrycodes": "ru",
             "limit": min(limit, 40),
         }
-        resp = self.client.get(self.url, params=params)
-        resp.raise_for_status()
-        return parse(resp.json())
+        if pair:
+            params.update(viewbox=self._bounds(region), bounded=1)
+        return parse(self._get(params))
 
 
 def _tag(tags: dict, *names: str) -> str:

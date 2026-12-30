@@ -27,7 +27,7 @@ class SearchProvider:
         raise NotImplementedError
 
 
-def configured_providers() -> list[SearchProvider]:
+def configured_providers(*, contacts_only: bool = False) -> list[SearchProvider]:
     from ..config import settings
     from .dadata import DaDataProvider
     from .osm import OsmProvider
@@ -36,9 +36,9 @@ def configured_providers() -> list[SearchProvider]:
     from .yandex_orgs import YandexOrgsProvider
 
     providers: list[SearchProvider] = []
-    if settings.yandex_maps_api_key:
+    if not contacts_only and settings.yandex_maps_api_key:
         providers.append(YandexOrgsProvider(settings.yandex_maps_api_key))
-    if settings.twogis_api_key:
+    if not contacts_only and settings.twogis_api_key:
         providers.append(TwoGisProvider(settings.twogis_api_key))
     if settings.osm_search:  # бесплатно, без ключа
         providers += [OsmProvider(), OverpassProvider()]
