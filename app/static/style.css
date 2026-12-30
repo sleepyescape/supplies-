@@ -320,3 +320,6 @@ summary{color:var(--accent);font-weight:700;font-size:15px}
   .contacts tr + tr { border-top:1px solid var(--line); }
   .contacts td:first-child a { font-size:16px; }
 }
+
+/* Ключи: обычное текстовое поле со скрытыми символами, чтобы браузер не подставлял сохранённый пароль */
+input.secret { -webkit-text-security: disc; text-security: disc; font-family: inherit; }
