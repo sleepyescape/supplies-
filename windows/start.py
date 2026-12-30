@@ -48,7 +48,19 @@ def listen(port):
     return sock
 
 
+def trust_windows_certificates():
+    """Use the certificates Windows trusts. Antivirus HTTPS scanning (Kaspersky, ESET…) and corporate
+    networks add their own root certificate there; the bundled certifi list doesn't know it, and every
+    request to ProxyAPI then failed with a certificate error."""
+    try:
+        import truststore
+        truststore.inject_into_ssl()
+    except Exception:
+        pass  # fall back to the bundled list
+
+
 def main():
+    trust_windows_certificates()
     control = listen(PORT)
     gateway = listen(18238)
     configure()

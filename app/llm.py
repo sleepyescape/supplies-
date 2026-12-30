@@ -44,14 +44,29 @@ def provider_error(exc: Exception, model: str) -> ProviderError:
         return ProviderError(f"{model} · HTTP {status}. {hint}")
     if isinstance(exc, APITimeoutError):
         return ProviderError(f"{model} не ответила вовремя. Повторите позже.")
+    code = f" Код для поддержки: {_root_name(exc)}."
     if isinstance(exc, APIConnectionError):
         cause = exc
-        for _ in range(6):
+        for _ in range(8):
             if isinstance(cause, ssl.SSLError):
-                return ProviderError("Не удалось проверить сертификат. Проверьте дату и время на ноутбуке и подключение.")
-            cause = getattr(cause, "__cause__", None)
-        return ProviderError("Нет соединения с сервисом ИИ. Проверьте интернет и доступность API.")
-    return ProviderError("Не удалось выполнить запрос к модели. Проверьте подключение и баланс.")
+                return ProviderError("Не удалось проверить сертификат сервиса ИИ. Проверьте дату и время на ноутбуке. "
+                                     "Если антивирус проверяет HTTPS, добавьте api.proxyapi.ru в исключения." + code)
+            cause = getattr(cause, "__cause__", None) or getattr(cause, "__context__", None)
+        return ProviderError("Нет соединения с сервисом ИИ (api.proxyapi.ru). Проверьте интернет, VPN и антивирус." + code)
+    return ProviderError("Не удалось выполнить запрос к модели. Проверьте подключение и баланс." + code)
+
+
+def _root_name(exc: BaseException) -> str:
+    """Class names along the cause chain (never messages: they can carry URLs or keys)."""
+    names: list[str] = []
+    cur: BaseException | None = exc
+    for _ in range(8):
+        if cur is None:
+            break
+        if type(cur).__name__ not in names:
+            names.append(type(cur).__name__)
+        cur = cur.__cause__ or cur.__context__
+    return " → ".join(names[-3:])
 
 
 def reasoning_effort(model: str, effort: str) -> str:

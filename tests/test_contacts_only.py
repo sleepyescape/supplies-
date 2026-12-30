@@ -225,3 +225,21 @@ def test_rejected_effort_is_retried_without_it(monkeypatch, session):
                             http_client=client, max_retries=0)
         assert obj.json("search_queries", "s", "u", fast=True) == {"queries": ["кофейни"]}
     assert requests[0]["reasoning_effort"] == "low" and "reasoning_effort" not in requests[1]
+
+
+def test_connection_error_names_its_cause_without_details():
+    import ssl
+    from openai import APIConnectionError
+    from app.llm import provider_error
+    req = httpx.Request("POST", "https://api.proxyapi.ru/v1/chat")
+    try:
+        try:
+            raise ssl.SSLCertVerificationError("secret-detail")
+        except ssl.SSLError as inner:
+            raise APIConnectionError(request=req) from httpx.ConnectError("x", request=req)
+    except APIConnectionError as exc:
+        exc.__cause__.__cause__ = ssl.SSLCertVerificationError("secret-detail")
+        msg = str(provider_error(exc, "m"))
+    assert "сертификат" in msg and "SSLCertVerificationError" in msg and "secret-detail" not in msg
+    plain = str(provider_error(APIConnectionError(request=req), "m"))
+    assert "Нет соединения" in plain and "APIConnectionError" in plain

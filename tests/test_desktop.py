@@ -9,7 +9,7 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 
-from app import desktop, llm
+from app import agent, desktop, llm
 from app.config import settings
 from app.main import CampaignIn
 from app.models import DesktopKeys
@@ -122,3 +122,25 @@ def test_worker_reports_failed_model(session, monkeypatch, fake_llm):
     worker.tick()
     session.refresh(c)
     assert c.status == "paused" and "баланс" in c.search_note
+
+
+def test_unexpected_search_error_pauses_with_reason(session, monkeypatch, fake_llm):
+    from app import worker
+    u = make_user(session)
+    c = make_campaign(session, u, status="searching")
+
+    class Broken:
+        name = "broken"
+
+        def search(self, *args, **kwargs):
+            return [Candidate(name="ПакОпт", website="pak.ru")]
+
+    def crash(candidate):
+        raise MemoryError("boom")  # not an httpx error
+
+    monkeypatch.setattr(worker, "configured_providers", lambda: [Broken()])
+    monkeypatch.setattr(worker, "enrich", crash)
+    monkeypatch.setattr(agent, "ThreadPoolExecutor", None)  # make the search itself fail
+    worker.tick()
+    session.refresh(c)
+    assert c.status == "paused" and "Искать ещё" in c.search_note
