@@ -86,6 +86,15 @@ class OsmProvider(SearchProvider):
             self._regions[region] = f"{west},{north},{east},{south}"
         return self._regions[region]
 
+    def search_tag(self, key: str, value: str, region: str, limit: int = 20) -> list[Candidate]:
+        """All places of one OpenStreetMap type (amenity=cafe…) inside the region."""
+        if not region.strip():
+            return []
+        params = {"q": f"[{value}]", "format": "jsonv2", "extratags": 1, "addressdetails": 0,
+                  "accept-language": "ru", "countrycodes": "ru", "limit": min(limit, 40),
+                  "viewbox": self._bounds(region), "bounded": 1}
+        return parse(self._get(params))
+
     def search(self, query: str, region: str, limit: int = 20) -> list[Candidate]:
         pair = category(query) if region else None
         text = f"[{pair[1]}]" if pair else (f"{query}, {region}" if region else query)

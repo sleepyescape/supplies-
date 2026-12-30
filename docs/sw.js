@@ -1,5 +1,5 @@
 // Only static assets are cacheable. Invitations, cookies and API data never enter Cache Storage.
-const CACHE = "snab-shell-v5";
+const CACHE = "snab-shell-v6";
 const SHELL = ["./", "demo.html", "style.css", "app.js", "mock.js", "icon.svg"];
 self.addEventListener("install", e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting())));
 self.addEventListener("activate", e=>e.waitUntil(caches.keys().then(keys=>Promise.all(

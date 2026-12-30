@@ -1,6 +1,6 @@
 # Снабженец — ИИ-поиск поставщиков и покупателей
 
-**[Скачать для Windows 10/11 x64 (ZIP)](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.3/Snabzhenets-Windows-x64.zip)** · [Android (APK)](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.3/Snabzhenets.apk) · [Все файлы](https://github.com/sleepyescape/supplies-/releases/latest) · [Инструкция](START-WINDOWS.md)
+**[Скачать для Windows 10/11 x64 (ZIP)](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.4/Snabzhenets-Windows-x64.zip)** · [Android (APK)](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.1.4/Snabzhenets.apk) · [Все файлы](https://github.com/sleepyescape/supplies-/releases/latest) · [Инструкция](START-WINDOWS.md)
 
 1. На ноутбуке распакуйте ZIP и запустите `Snabzhenets.exe`. Оставьте ноутбук включённым и подключённым к интернету.
 2. Для телефона выберите «Создать ссылку» → «Скопировать приглашение». Откройте приглашение в Safari на iPhone или в клиенте Android в течение 15 минут. Для работы на самом ноутбуке выберите «Открыть на ноутбуке».
