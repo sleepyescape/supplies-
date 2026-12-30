@@ -1,0 +1,21 @@
+### [Скачать для Windows 10 и 11 x64 — ZIP, 46,8 МБ](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Snabzhenets-Windows-x64.zip)
+
+[Инструкция со всеми шагами](https://github.com/sleepyescape/supplies-/blob/v1.0.0/START-WINDOWS.md) · [Android APK](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Snabzhenets.apk) · [Полный комплект с исходниками](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Snabzhenets.zip)
+
+1. **На Windows** распакуйте ZIP через «Извлечь всё» и откройте `Snabzhenets.exe`. Если панель не открылась, на этом же ноутбуке введите в браузере `http://127.0.0.1:18237/#/host`. Python и Docker не требуются. У EXE нет подписи издателя. Сверьте SHA-256, не отключайте защиту Windows.
+2. **Для работы на ноутбуке** выберите «Открыть на ноутбуке». **Для телефона** нажмите «Создать ссылку» → «Скопировать приглашение». Передайте ссылку лично получателю. Оставьте ноутбук включённым и подключённым к интернету.
+3. **На iPhone** вставьте приглашение в адресную строку Safari, на Android — в приложение или Chrome. Нажмите «Принять приглашение» в течение 15 минут. На один ноутбук предусмотрен один аккаунт. Если его создаёт получатель, оставьте регистрацию ему.
+4. **В приложении** откройте «Подключения», сохраните свои ключи ProxyAPI и DaData и нажмите «Проверить сохранённые ключи». Проверка делает два платных запроса к ИИ. Для MAX укажите в настройках idInstance и apiTokenInstance из GREEN-API, сохраните и нажмите «Проверить».
+5. **Новый поиск** → укажите товар и регион → «0. Помощник» → «Начать поиск». На уровне 0 вы подтверждаете каждую отправку. Смотрите ответы и расходы в «Сводке».
+
+Данные хранятся на ноутбуке и доступны его владельцу. Не публикуйте ключи или приглашения. Временная ссылка зависит от Cloudflare, через который проходит трафик. После перезапуска туннеля понадобится новое приглашение. Для постоянного доступа настройте защищённый домен по инструкции. Перед обработкой персональных данных проверьте реквизиты и правовые условия. Для рекламы требуется предварительное согласие получателя.
+
+Сборка проверена в тестовой среде. Доступность сервисов и внешнего соединения нужно проверить со своего ноутбука. Снимки экрана содержат вымышленные данные. Архивы Source code предназначены для разработчиков.
+
+## Отдельные файлы
+
+[Программа Windows без архива](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Snabzhenets.exe) · [Инструкция для ноутбука](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Windows.txt) · [Инструкция для телефона](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Phone.txt) · [Полная инструкция TXT](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Start.txt)
+
+[Исходники](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Sources.zip) · [Контрольные суммы SHA-256](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/SHA256SUMS.txt) · [Снимок на телефоне](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Phone.png) · [Снимок на компьютере](https://raw.githubusercontent.com/sleepyescape/supplies-/downloads/v1.0.0/Desktop.png) · [Папка со всеми файлами](https://github.com/sleepyescape/supplies-/tree/downloads/v1.0.0)
+
+SHA-256 архива Windows — `6c940e376e1e91239bd8cb063326a419ba30a2b6fac01c851a6a587ab35cce6c`.
