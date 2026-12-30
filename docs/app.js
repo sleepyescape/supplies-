@@ -165,7 +165,7 @@ async function viewKeys() {
   META.llm_configured=state.proxy; META.dadata_configured=state.dadata;
   const field=(k,title,help)=>`<div class="keyblock"><div class="row spread"><h3>${title}</h3><span class="badge ${state[k]?"ok":""}">${state[k]?"Сохранён":k==="proxy"?"Для ИИ":"По желанию"}</span></div>
   <p class="small muted">${help}</p><label for="${k}">API-ключ</label>
-  <input id="${k}" type="password" name="${k}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${state[k]?"Оставьте пустым, чтобы сохранить":"Вставьте ключ"}">
+  <input id="${k}" type="text" class="secret" name="${k}" autocomplete="off" data-lpignore="true" data-1p-ignore autocapitalize="off" spellcheck="false" placeholder="${state[k]?"Оставьте пустым, чтобы сохранить":"Вставьте ключ"}">
   ${state[k]?`<label class="row"><input type="checkbox" name="clear_${k}">Удалить сохранённый ключ</label>`:""}</div>`;
   layout(`<a class="back" href="#/settings">‹ Настройки</a><h1>Подключения</h1>
    <section class="card basic-intro"><h3>Поиск без ИИ</h3>
@@ -177,22 +177,31 @@ async function viewKeys() {
    <p class="small muted">Расчёт ориентировочный. Списания проверяйте в ProxyAPI.</p><div class="divider"></div>
    ${field("dadata","DaData","Дополняет поиск по открытым картам данными реестра ФНС. Нужен обычный API-ключ.")}
    <button type="submit" class="full">Сохранить</button>
-   <button id="testkeys" type="button" class="secondary full" ${state.proxy?"":"disabled"}>Проверить сохранённые ключи</button>
+   <button id="testkeys" type="button" class="secondary full">Проверить ключи</button>
    <p class="small muted">Проверка отправит два коротких платных запроса ИИ и один запрос в DaData, если она подключена. Сообщения компаниям не отправляются.</p>
    <div id="checkresult" aria-live="polite"></div></form>
    <div class="card"><h3>MAX через GREEN-API</h3><p class="muted small">Нужен только для переписки. ID и токен вводятся в настройках MAX. Можно подключить позже.</p><a class="btn secondary full" href="#/max">Настроить MAX</a></div>
    ${state.proxy?`<a class="btn full" href="${ME.persona.is_set?"#/":"#/persona"}">${ME.persona.is_set?"К сводке":"Далее · Как представляться"} ${ico("next")}</a>`:""}`, "settings");
   const form=document.getElementById("keys"), check=document.getElementById("testkeys");
-  bindForm(form, async d=>{
+  const save=async()=>{
+    const d=Object.fromEntries(new FormData(form));
     d.budget=Number(d.budget);d.clear_proxy=!!d.clear_proxy;d.clear_dadata=!!d.clear_dadata;
-    const r=await api("/api/keys",{method:"PUT",body:d});META.llm_configured=r.proxy;
-    toast("Настройки сохранены");await viewKeys();
-  });
-  form.oninput=()=>{check.disabled=true;document.getElementById("checkresult").textContent="Сохраните изменения перед проверкой."};
+    const r=await api("/api/keys",{method:"PUT",body:d});META.llm_configured=r.proxy;return r;
+  };
+  bindForm(form, async()=>{await save();toast("Настройки сохранены");await viewKeys();});
+  // "Check" saves what is in the fields first, so a browser autofill or an unsaved edit can't block it.
   check.onclick=async()=>{
-    check.disabled=true;const el=document.getElementById("checkresult");el.textContent="Проверяем подключение…";
-    try{const r=await api("/api/keys/test",{method:"POST"});el.textContent="Обе модели ответили."+ (r.dadata?" DaData доступна.":"");}
-    catch(e){el.textContent=e.message;}finally{check.disabled=false;}
+    const el=document.getElementById("checkresult");
+    if(!form.reportValidity())return;
+    check.disabled=true;el.textContent="Сохраняем и проверяем подключение…";
+    try{
+      const typed=form.proxy.value.trim()||form.dadata.value.trim();
+      const st=await save();
+      if(!st.proxy){el.textContent="Сначала вставьте ключ ProxyAPI.";return;}
+      const r=await api("/api/keys/test",{method:"POST"});
+      el.textContent="Обе модели ответили."+(r.dadata?" DaData доступна.":"");
+      if(typed){form.proxy.value="";form.dadata.value="";}
+    }catch(e){el.textContent=e.message;}finally{check.disabled=false;}
   };
 }
 
